@@ -81,8 +81,17 @@ Add the same public key at https://github.com/settings/keys as a **Signing key**
 ## Install
 
 ```
-git clone https://github.com/Valentin-Shyaka/gitzilla && cd gitzilla && ./install.sh
+git clone https://github.com/Valentin-Shyaka/gitzilla ~/gitzilla && cd ~/gitzilla && ./install.sh
 ```
+
+The install takes about 20 minutes, most of it in the browser (Cloudflare and GitHub). It opens with what to have
+ready, numbers every step (`[3/11] worker · deploys your alert service to Cloudflare`) and ends with a summary of what
+now runs. When a step stops, the last lines say what went wrong and give the exact command that continues from there.
+
+**Where to clone.** Not in `~/Documents`, `~/Desktop`, `~/Downloads` or an iCloud / cloud-storage folder: macOS does
+not let background jobs read those, so the LaunchAgents would fail on every run ("Operation not permitted"). The
+installer refuses such a place before it sets anything up and prints the `mv` command to run
+(`GITZILLA_ALLOW_PROTECTED_DIR=1` skips the check, for a Mac where `/bin/bash` was given access).
 
 Keep the clone where it is: the hook, the LaunchAgents and the config point at it. If you move or delete it, the
 hook stops scanning and sending notes (pushes still go through, each one an orange alert, and every push prints
@@ -96,16 +105,20 @@ hook stops scanning and sending notes (pushes still go through, each one an oran
 | `prereqs` | checks the tools, Secretive, `gh auth status` and `~/.ssh/github-auth.pub` |
 | `note-key` | you create a key named `push-note` in Secretive (Authentication: **Not Required**, so the hook can sign without a prompt) and copy its public key; it is saved to `~/.config/gitzilla/push-note.pub` |
 | `worker` | `npm ci`, `wrangler login` (browser), deploys the Worker with the note public key, then prints the webhook secret and a random ntfy topic **once** and puts them as Worker secrets. Asks for the Slack URL (hidden; press Enter to skip Slack), then the phone numbers for red-alert calls (hidden; comma-separated `+E164`, 1 to 5; press Enter to skip calls) and, if you gave numbers, the ntfy access token (hidden; `tk_` and 29 letters or digits). A mistyped Slack URL, number or token is asked again (3 tries); if it still fails, the step stops before any secret is put, and the webhook secret and topic it printed are not saved (rerun `--from-step worker` and type `rotate`). Runs `wrangler logout` and checks no Cloudflare token is left on disk. Alerts show times in UTC and in your zone: the deploy passes `ALERT_TZ` (the Mac's zone from `/etc/localtime`, or `GITZILLA_ALERT_TZ=Europe/Paris ./install.sh --from-step worker`; an unknown zone falls back to UTC). Writes `~/.config/gitzilla/config` (`OWNER`, `GITZILLA_URL`, `APP_NAME`, `DRILL_REPO`, `ALERT_TZ`, ...). On a rerun it asks whether to keep the secrets (default, redeploy only) or `rotate` them |
-| `github-app` | prints the exact settings for your GitHub App (`gitzilla-<your login>`, cut to 34 characters) and opens the new-app page; you create it, generate a private key (GitHub requires one before install) and install it on **all** repositories. The installer then deletes the downloaded `<app-name>.*.private-key*.pem` from `~/Downloads` after you confirm. If your drill repo does not exist it offers to create it (private). You push one commit to the drill repo; the installer waits until the push shows up in the Worker queue |
+| `github-app` | opens GitHub's new-app form with every setting of your app (`gitzilla-<your login>`, cut to 34 characters) filled in except the webhook secret, which GitHub does not accept in a link: you paste it, create the app, generate a private key (GitHub requires one before install) and install it on **all** repositories. The same settings are printed, in case the form opens empty. The installer then deletes the downloaded `<app-name>.*.private-key*.pem` from `~/Downloads` (Enter confirms; the step does not finish while the file is on disk). If your drill repo does not exist it offers to create it (private). It then pushes one test commit to the drill repo itself (signed with your key, so Touch ID may ask) and waits until the push shows up in the Worker queue; that push raises an orange alert, because the hook is not installed yet. `GITZILLA_DRILL_PUSH=manual` makes you do the pushes of this step and of `self-test` by hand |
 | `hook` | installs the push note in your global `pre-push` hook (see below) |
 | `repos` | `gh repo list` into `repos.txt` (`<owner/repo> public\|private` per line) |
-| `mirrors` | a bare mirror of every repo over one SSH session (one Touch ID), never auto-gc'd (restore needs old commits), then `reconcile seed` baselines them |
-| `known-keys` | shows the SSH keys GitHub lists for you; you type `yes` to trust them as the baseline |
+| `mirrors` | a bare mirror of every repo over one SSH session (one Touch ID), never auto-gc'd (restore needs old commits), then `reconcile seed` baselines them. Shows which repo it is on (`[12/73] owner/repo`), tries the ones that failed a second time, and lists what still failed with git's reason |
+| `known-keys` | shows the SSH keys GitHub lists for you, next to the keys on this Mac; you type `yes` (the whole word) to trust them as the baseline |
 | `launchd` | installs three LaunchAgents: `agent` (every 5 min), `reconcile` (hourly), `rotate` (daily 10:00) |
 | `first-rotation` | `rotate gh`: replaces your gh login with a fine-grained, 7-day, read-mostly token |
-| `self-test` | a signed push (no alert), a `--no-verify` push (orange alert on the phone) and, if you say yes, a test alert to every channel (`bin/notify-test`; rings the phone if calls are set up) |
+| `self-test` | three rows. Row 1: the installer pushes a signed test commit to the drill repo and checks that the Worker recorded it as `silent`. Row 2: it pushes one with `--no-verify`, checks that the Worker raised an alert, and asks whether the orange alert reached your phone. Row 3 (Enter = yes): a test alert to every channel (`bin/notify-test`; rings the phone if calls are set up). A failed row does not undo the install: the summary says the self-test failed and how to run it again. In an org profile, or with `GITZILLA_DRILL_PUSH=manual`, you make the two pushes yourself |
 
 In the ntfy app, subscribe to the topic printed in the `worker` step.
+
+**Terminal output.** In a terminal the installer uses colour and a spinner for every wait (with the seconds waited
+after 3 s). Piped to a file, or with `TERM=dumb`, it prints the same words plain, one line per wait. `NO_COLOR=1`
+turns colour off; `GITZILLA_UI=plain` turns colour and animation off.
 
 **Drill repo.** A throwaway repo the installer and the drill push to, never a real one. The default name is
 `gitzilla-drill`; to use another, set it before the `worker` step: `GITZILLA_DRILL_REPO=my-drill ./install.sh`
@@ -314,7 +327,7 @@ from the profile's config, never from the environment.
 | `prereqs` | as in the personal install, plus the profile's own gh login (see "The profile's gh token" below): it shows the token settings, opens GitHub's new-token page and reads the token hidden. A login already in the profile is kept unless you type `replace` |
 | `note-key` | paste the **same** `push-note` public key as your personal install. It becomes the org Worker's only admin key (`ADMIN_PUBKEYS`). It must be a single `ecdsa-sha2-nistp256` line (Secretive's keys are): the Worker trusts no admin key at all when that value is malformed, so the `worker` step checks it and refuses before it deploys anything |
 | `worker` | deploys a separate Worker named `gitzilla-<org>` with `MODE=org`, `ORG=<org>`, `ADMIN_PUBKEYS=<your push-note key>` and `WEB_FLOW` (below). Every `wrangler deploy` and `wrangler secret` command carries `--name gitzilla-<org>`, so the personal Worker `gitzilla` is never touched. The org Worker gets its own webhook secret, ntfy topic, optional Slack URL and optional call numbers and token, asked and piped exactly as in the personal install. The config (`~/.config/gitzilla/org-<org>/config`) holds `OWNER=<org>`, `MODE=org`, `ORG`, `WORKER_NAME`, `WEB_FLOW` and the Worker URL. To remove an optional secret later: `npx wrangler secret delete <NAME> --name gitzilla-<org>` |
-| `github-app` | create the app `gitzilla-<org>` (cut to 34 characters) in the organization's settings (`https://github.com/organizations/<org>/settings/apps/new`, which needs an org owner), "Only on this account", then install it on the organization with access to **all** repositories. The drill repo is `<org>/gitzilla-drill`; when it does not exist, the installer opens the org's new-repository page and you create it there (private, with a README): the profile's gh token is read-only and cannot create it |
+| `github-app` | create the app `gitzilla-<org>` (cut to 34 characters) in the organization's settings (`https://github.com/organizations/<org>/settings/apps/new`, which needs an org owner; the form opens filled in except for the webhook secret), "Only on this account", then install it on the organization with access to **all** repositories. The drill repo is `<org>/gitzilla-drill`; when it does not exist, the installer opens the org's new-repository page and you create it there (private, with a README): the profile's gh token is read-only and cannot create it |
 | `repos`, `mirrors` | every repository `gh repo list <org>` returns (with the profile's token), mirrored in `~/.local/state/gitzilla/org-<org>/mirrors/`. The `repos` step also asks GitHub whether your account can push to a sample of up to 3 of them and warns about those it cannot (restore would skip them with `no push permission`) and about those the token cannot see (`repo not visible to org token`) |
 | `launchd` | the profile's agent and reconcile jobs (no rotate job). The org's reconcile checks for missed webhooks only: an organization has no SSH keys, and your own account keys stay with your personal install |
 | `self-test` | the same rows, pushed from a Mac that joined the org (yours, once you have joined and approved yourself) |

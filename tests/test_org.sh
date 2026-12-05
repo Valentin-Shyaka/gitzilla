@@ -82,7 +82,7 @@ echo '{"ok":true,"fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 join "$STUB_URL"
 assert_eq 0 "$(rc)" "fp mismatch: exit 0"
 assert_contains "$(out)" "WARNING: FINGERPRINT MISMATCH. The acme Worker recorded SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, but your push-note key is $FP_M." "fp mismatch: says both fingerprints"
-assert_contains "$(out)" "do not ask your admin to approve" "fp mismatch: says not to approve"
+assert_contains "$(out)" "Do not ask your admin to approve" "fp mismatch: says not to approve"
 echo '{"ok":true}' > "$STUB_ORG_DIR/enroll.body"
 join "$STUB_URL"
 assert_contains "$(out)" "WARNING: FINGERPRINT MISMATCH. The acme Worker recorded no fingerprint" "fp mismatch: a 202 without a fingerprint warns too"

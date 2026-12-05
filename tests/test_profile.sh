@@ -175,7 +175,7 @@ assert_eq no "$([ -e "$PC/org-acme/config" ] && echo yes || echo no)" "profile i
 # a plain rerun resumes at the worker step and stops there again, with the same message
 GITZILLA_PROFILE=org-acme bash "$INSTALL" >"$T/out" 2>&1 </dev/null
 assert_eq 1 "$?" "profile install: plain rerun stops at the worker step"
-assert_contains "$(cat "$T/out")" "== step: worker" "profile install: plain rerun resumes at worker"
+assert_contains "$(cat "$T/out")" "] worker · " "profile install: plain rerun resumes at worker"
 assert_contains "$(cat "$T/out")" "./install.sh --org" "profile install: plain rerun says what to do"
 assert_eq "" "$(cat "$T/npx.log")" "profile install: plain rerun makes no npx call"
 # the profile's own config (what --org will write), seeded here instead of running the worker step
@@ -188,7 +188,7 @@ case "$(cat "$T/out")" in *KEEP*) _bad "profile install: no keep/rotate prompt" 
 GITZILLA_PROFILE=org-acme GITZILLA_INSTALL_STOP_AFTER=repos bash "$INSTALL" --from-step hook >"$T/out" 2>&1 </dev/null
 assert_eq 0 "$?" "profile install: hook skipped, repos ok"
 assert_contains "$(cat "$T/out")" "hook step skipped in profile org-acme: the hook is installed by the personal profile" "profile install: says the hook is skipped and why"
-assert_contains "$(cat "$T/out")" "== step: repos" "profile install: goes on after the hook step"
+assert_contains "$(cat "$T/out")" "] repos · " "profile install: goes on after the hook step"
 assert_eq "" "$(git config --global --get core.hooksPath)" "profile install: core.hooksPath untouched"
 assert_eq no "$([ -e "$HOME/.config/git" ] || [ -e "$T/node-path" ] || [ -e "$PC/org-acme/jq-path" ] && echo yes || echo no)" "profile install: no hook files written"
 assert_eq "acme/app private" "$(cat "$PS/org-acme/repos.txt" 2>/dev/null)" "profile install: repos.txt in the profile"

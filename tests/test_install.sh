@@ -73,7 +73,8 @@ echo "\$*" >> "$T/launchctl.log"
 case "\$1" in
   bootout) echo "Boot-out failed: 3: No such process" >&2; exit 3 ;;
   print) n=\$(cat "$T/lc.print.left" 2>/dev/null || echo 0); [ "\$n" -gt 0 ] || exit 113; echo \$((n - 1)) > "$T/lc.print.left"; exit 0 ;;
-  bootstrap) if [ -f "$T/lc.bootstrap.fail" ]; then rm -f "$T/lc.bootstrap.fail"; echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi ;;
+  bootstrap) [ -f "$T/lc.tcc" ] && echo "bash: /x/gitzilla/bin/agent: Operation not permitted" >> "$STATE/log/agent.out"
+             if [ -f "$T/lc.bootstrap.fail" ]; then rm -f "$T/lc.bootstrap.fail"; echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi ;;
 esac
 exit 0
 STUB
@@ -97,6 +98,7 @@ case "\$url" in
   "https://api.github.com/users/alice/ssh_signing_keys?per_page=100") f="$T/curl/signing.json" ;;
   https://gitzilla.alice.workers.dev/queue*|https://gitzilla-acme.alice.workers.dev/queue*)
     echo "\$auth" >> "$T/queue.auth"; echo "\$url" >> "$T/queue.urls"
+    [ -f "$T/curl/queue.auto" ] && sh "$T/curl/queue.auto" > "$T/curl/queue.json"
     [ -f "$T/curl/queue.json" ] || { printf 404; exit 0; }
     n=\$(( \$(wc -l < "$T/queue.urls") )); a="\${url##*after=}"
     ev="\$(cat "$T/curl/queue.json")"
@@ -454,7 +456,7 @@ reset
 mkkey notekey ecdsa; cp "$T/keys/notekey.pub" "$GITZILLA_CONFIG_DIR/push-note.pub"
 GITZILLA_INSTALL_STOP_AFTER=worker runin "$SLACK\n0788123442\n$CN1\n$CTOK\n" --from-step worker
 assert_eq 0 "$(rc)" "calls retry: a mistyped number then a good one succeeds"
-assert_eq 2 "$(out | grep -o 'Phone numbers for red-alert calls' | wc -l | tr -d ' ')" "calls retry: numbers asked twice"
+assert_eq 2 "$(out | grep -ao 'Phone numbers for red-alert calls' | wc -l | tr -d ' ')" "calls retry: numbers asked twice"
 assert_contains "$(out)" "+E164" "calls retry: says why the number was refused"
 assert_eq "$CN1" "$(cat "$T/secrets/NTFY_CALL_NUMBERS")" "calls retry: the good numbers are put"
 case "$(out)" in *0788123442*) _bad "calls retry: mistyped number echoed" ;; *) _ok ;; esac
@@ -462,15 +464,15 @@ reset
 mkkey notekey ecdsa; cp "$T/keys/notekey.pub" "$GITZILLA_CONFIG_DIR/push-note.pub"
 GITZILLA_INSTALL_STOP_AFTER=worker runin "$SLACK\n$CN1\ntk_short\n$CTOK\n" --from-step worker
 assert_eq 0 "$(rc)" "calls retry: a mistyped token then a good one succeeds"
-assert_eq 2 "$(out | grep -o 'ntfy access token (tk_' | wc -l | tr -d ' ')" "calls retry: token asked twice"
-assert_eq 1 "$(out | grep -o 'Phone numbers for red-alert calls' | wc -l | tr -d ' ')" "calls retry: numbers not asked again for a bad token"
+assert_eq 2 "$(out | grep -ao 'ntfy access token (tk_' | wc -l | tr -d ' ')" "calls retry: token asked twice"
+assert_eq 1 "$(out | grep -ao 'Phone numbers for red-alert calls' | wc -l | tr -d ' ')" "calls retry: numbers not asked again for a bad token"
 assert_eq "$CTOK" "$(cat "$T/secrets/NTFY_CALL_TOKEN")" "calls retry: the good token is put"
 no_call_secret_anywhere "calls retry: nothing leaked"
 reset
 mkkey notekey ecdsa; cp "$T/keys/notekey.pub" "$GITZILLA_CONFIG_DIR/push-note.pub"
 GITZILLA_INSTALL_STOP_AFTER=worker runin "$SLACK\n0788\n+1234\n$CN1;$CN2\n$CN1\n$CTOK\n" --from-step worker
 assert_eq 1 "$(rc)" "calls retry: three mistyped numbers give up"
-assert_eq 3 "$(out | grep -o 'Phone numbers for red-alert calls' | wc -l | tr -d ' ')" "calls retry: at most 3 tries"
+assert_eq 3 "$(out | grep -ao 'Phone numbers for red-alert calls' | wc -l | tr -d ' ')" "calls retry: at most 3 tries"
 assert_eq 0 "$(nmatch 'secret put' "$T/npx.log")" "calls retry: no secret put after giving up"
 assert_contains "$(out)" "$NOT_SAVED" "calls retry: says the secrets shown are not saved"
 assert_contains "$(out)" "--from-step worker" "calls retry: says to rerun the worker step"
@@ -480,7 +482,7 @@ reset
 mkkey notekey ecdsa; cp "$T/keys/notekey.pub" "$GITZILLA_CONFIG_DIR/push-note.pub"
 GITZILLA_INSTALL_STOP_AFTER=worker runin "$SLACK\n$CN1\ntk_a\ntk_b\ntk_c\n$CTOK\n" --from-step worker
 assert_eq 1 "$(rc)" "calls retry: three mistyped tokens give up"
-assert_eq 3 "$(out | grep -o 'ntfy access token (tk_' | wc -l | tr -d ' ')" "calls retry: token at most 3 tries"
+assert_eq 3 "$(out | grep -ao 'ntfy access token (tk_' | wc -l | tr -d ' ')" "calls retry: token at most 3 tries"
 assert_contains "$(out)" "$NOT_SAVED" "calls retry: token give-up says the secrets are not saved"
 assert_contains "$(out)" "type rotate" "calls retry: token give-up says to type rotate"
 assert_eq 0 "$(nmatch 'secret put' "$T/npx.log")" "calls retry: no secret put after token give-up"
@@ -1162,7 +1164,7 @@ assert_eq 0 "$(rc)" "known-keys: existing file skipped"
 assert_contains "$(cat "$STATE/known-keys.txt")" "marker" "known-keys: existing file untouched"
 
 # --- 9b. self-test row 3: test alert to every channel
-ROW3="Send a test alert to every channel (rings the phone if calls are set up)?"
+ROW3="send a test alert to every channel now (rings the phone if calls are set up)?"
 cat > "$S/notify-test" <<STUB
 #!/bin/sh
 echo run >> "$T/notify-test.log"
@@ -1248,25 +1250,26 @@ mkdir -p "$HOME/.ssh"; cp "$T/keys/ghauth.pub" "$HOME/.ssh/github-auth.pub"; git
 cp "$T/keys/ghauth.pub" "$T/curl/auth.keys"; signing_json sign
 runin 'yes\ny\nn\n' --from-step mirrors
 assert_eq 0 "$(rc)" "chain from mirrors: exit 0 even with a failed self-test row"
-case "$(out)" in *"== step: prereqs"*|*"== step: worker"*|*"== step: hook"*|*"== step: repos"*) _bad "--from-step mirrors skipped earlier steps" ;; *) _ok ;; esac
-assert_contains "$(out)" "== step: mirrors" "chain: mirrors ran"
-assert_contains "$(out)" "== step: self-test" "chain: self-test ran"
+case "$(out)" in *"] prereqs ·"*|*"] worker ·"*|*"] hook ·"*|*"] repos ·"*) _bad "--from-step mirrors skipped earlier steps" ;; *) _ok ;; esac
+assert_contains "$(out)" "[7/11] mirrors · " "chain: mirrors ran, with its place in the list"
+assert_contains "$(out)" "[11/11] self-test · " "chain: self-test ran"
 assert_eq self-test "$(step_file)" "chain: last step recorded"
 assert_eq "gh" "$(cat "$T/rotate.log")" "chain: first-rotation runs rotate gh"
 assert_contains "$(cat "$STATE/install-selftest.log")" "row2 FAIL" "self-test: failure recorded"
 assert_contains "$(cat "$STATE/install-selftest.log")" "row1 pass" "self-test: pass recorded"
-assert_contains "$(out)" "Row 2 result: an orange (🟠) alert reached your phone within 30 seconds?" "M11: self-test row 2 targets the phone within 30 s"
+assert_contains "$(out)" "Row 2 result: did an orange (🟠) alert reach your phone within 30 seconds?" "M11: self-test row 2 targets the phone within 30 s"
 assert_contains "$(cat "$STATE/install-selftest.log")" "row3 skipped" "self-test: no answer -> row 3 skipped"
 # finished install: plain rerun does nothing
 run
 assert_eq 0 "$(rc)" "rerun after completion: exit 0"
-assert_contains "$(out)" "already complete" "rerun after completion says so"
+assert_contains "$(out)" "already installed" "rerun after completion says so"
+assert_contains "$(out)" "./install.sh --from-step <name>" "rerun after completion: says how to rerun a step"
 # resume after the recorded step (no --from-step)
 echo hook > "$STATE/install-step"; echo '[{"nameWithOwner":"alice/r1","visibility":"PUBLIC"}]' > "$T/gh.repos"; rm -f "$STATE/repos.txt"
 GITZILLA_INSTALL_STOP_AFTER=repos run
 assert_eq 0 "$(rc)" "resume ok"
-assert_contains "$(out)" "== step: repos" "resume starts after the recorded step"
-case "$(out)" in *"== step: hook"*) _bad "resume must not rerun hook" ;; *) _ok ;; esac
+assert_contains "$(out)" "[6/11] repos · " "resume starts after the recorded step"
+case "$(out)" in *"] hook ·"*) _bad "resume must not rerun hook" ;; *) _ok ;; esac
 
 # --- 11. org install (--org): profile org-<login>, Worker gitzilla-<login>, org steps; the personal files untouched.
 # Runs use the real profile layout under the test HOME (no GITZILLA_CONFIG_DIR / GITZILLA_STATE_DIR).
@@ -1422,7 +1425,7 @@ assert_contains "$(out)" "GitHub App name   : gitzilla-acme" "org github-app: ap
 assert_contains "$(out)" "Homepage URL      : https://github.com/acme" "org github-app: homepage is the org"
 assert_contains "$(out)" "Webhook URL       : https://gitzilla-acme.alice.workers.dev/webhook" "org github-app: the org Worker's webhook"
 assert_contains "$(out)" "Only on this account (the acme organization)" "org github-app: installable on the org only"
-assert_contains "$(out)" "install the app on the organization acme" "org github-app: install on the organization"
+assert_contains "$(out)" "Install the app on the organization acme" "org github-app: install on the organization"
 assert_contains "$(out)" "All repositories" "org github-app: all repos"
 echo '[{"seq":3,"repo":"acme/gitzilla-drill","ref":"refs/heads/main"}]' > "$T/curl/late.json"; echo 1 > "$T/curl/late.after"; echo '[]' > "$T/curl/queue.json"
 rm -f "$T/queue.urls"
@@ -1449,7 +1452,7 @@ assert_contains "$(out)" "push access checked on a sample of repos: ok" "org rep
 assert_eq "acme/app private
 acme/site public" "$(cat "$OS/repos.txt")" "org repos: the org's repos only, in the profile"
 [ -d "$OS/mirrors/acme__app.git" ] && [ -d "$OS/mirrors/acme__site.git" ] && _ok || _bad "org mirrors: in the profile"
-assert_eq "== step: repos|== step: mirrors|== step: launchd|== step: self-test" "$(grep '^== step:' "$T/out" | paste -sd'|' -)" "org chain: repos mirrors launchd self-test, nothing else"
+assert_eq "[5/8] repos|[6/8] mirrors|[7/8] launchd|[8/8] self-test" "$(grep -a '^\[[0-9]*/[0-9]*\] ' "$T/out" | sed 's/ ·.*//' | paste -sd'|' -)" "org chain: repos mirrors launchd self-test, nothing else"
 assert_eq self-test "$(cat "$OS/install-step")" "org chain: last step recorded in the profile"
 assert_contains "$(out)" "push from a Mac that joined the org with ./install.sh --join-org" "org self-test: pushes come from a joined Mac"
 assert_eq no "$([ -e "$T/rotate.log" ] && echo yes || echo no)" "org chain: no rotation"
@@ -1540,5 +1543,255 @@ assert_eq 0 "$(rc)" "org self-test: ok"
 assert_contains "$(out)" "join your own organization and approve your own key" "org final output: join and approve yourself"
 assert_contains "$(out)" "./install.sh --join-org https://gitzilla-acme.alice.workers.dev" "org final output: the join command"
 assert_contains "$(out)" "GITZILLA_PROFILE=org-acme bin/org approve <your-login>" "org final output: the approve command"
+
+# --- 12. presentation: intro, step headers, closing summary, and the exact resume command after every failure
+reset
+run
+assert_eq 1 "$(rc)" "fresh install without the SSH key file: prereqs stops"
+assert_contains "$(out)" "gitzilla · setup" "fresh install: intro shown"
+assert_contains "$(out)" "11 steps, about 20 minutes" "intro: says how long and how many steps"
+assert_contains "$(out)" "a Cloudflare account (free)" "intro: lists what to have ready"
+assert_contains "$(out)" "[1/11] prereqs · checks the tools and accounts this needs" "step header: counter, name and why"
+assert_contains "$(out)" "When that is fixed, continue with:" "failure: says how to continue"
+assert_contains "$(out)" "./install.sh --from-step prereqs" "failure: the exact resume command"
+run --from-step prereqs
+case "$(out)" in *"gitzilla · setup"*) _bad "--from-step must not show the intro again" ;; *) _ok ;; esac
+# the fix belongs to an earlier step: the resume command names that step
+reset
+run --from-step repos
+assert_contains "$(out)" "run the worker step first" "no config: says which step is missing"
+assert_contains "$(out)" "./install.sh --from-step worker" "no config: resume command names the worker step"
+case "$(out)" in *"--from-step repos"*) _bad "no config: must not suggest rerunning repos" ;; *) _ok ;; esac
+reset; write_config
+run --from-step mirrors
+assert_contains "$(out)" "./install.sh --from-step repos" "no repos.txt: resume command names the repos step"
+# usage errors carry no resume command
+run --from-step nosuchstep
+case "$(out)" in *"When that is fixed"*) _bad "usage error must not print a resume command" ;; *) _ok ;; esac
+# closing summary after the last step; a failed self-test row changes it
+reset; write_config
+mkbare alice/r1; printf 'alice/r1 public\n' > "$STATE/repos.txt"
+mkkey ghauth; mkkey sign
+mkdir -p "$HOME/.ssh"; cp "$T/keys/ghauth.pub" "$HOME/.ssh/github-auth.pub"; git config --global user.signingkey "$T/keys/sign.pub"
+cp "$T/keys/ghauth.pub" "$T/curl/auth.keys"; signing_json sign
+runin 'yes\ny\ny\nn\n' --from-step mirrors
+assert_eq 0 "$(rc)" "summary: chain ok"
+assert_contains "$(out)" "gitzilla is installed" "summary: title"
+assert_contains "$(out)" "install finished." "summary: finished line"
+assert_contains "$(out)" "Watching   1 repository of Alice" "summary: repo count, singular"
+assert_contains "$(out)" "https://gitzilla.alice.workers.dev" "summary: names the Worker"
+assert_contains "$(out)" "bin/notify-test" "summary: useful commands"
+case "$(out)" in *"self-test failed"*|*"When that is fixed"*) _bad "summary: a clean run must not report a failure" ;; *) _ok ;; esac
+runin 'n\ny\nn\n' --from-step self-test
+assert_eq 0 "$(rc)" "summary: a failed self-test row is not fatal"
+assert_contains "$(out)" "gitzilla is installed, but its self-test failed" "summary: says the self-test failed"
+assert_contains "$(out)" "./install.sh --from-step self-test" "summary: how to run the self-test again"
+# stopping early is not a finished install
+GITZILLA_INSTALL_STOP_AFTER=mirrors run --from-step mirrors
+case "$(out)" in *"gitzilla is installed"*) _bad "stop-after must not print the closing summary" ;; *) _ok ;; esac
+assert_contains "$(out)" "stopped after the mirrors step" "stop-after: says where it stopped"
+
+# --- 13. a clone in a folder macOS protects (Documents, Desktop, Downloads, cloud folders) is refused
+reset; mk_ghauth; mk_sign_key
+PD="$HOME/Documents/gz"; mkdir -p "$PD/worker"
+cp "$WD_ROOT/install.sh" "$PD/"; cp -R "$WD_ROOT/bin" "$WD_ROOT/hooks" "$WD_ROOT/launchd" "$PD/"; cp "$WD_ROOT/worker/package.json" "$PD/worker/"
+pd_run() { bash "$PD/install.sh" "$@" >"$T/out" 2>&1 </dev/null; echo $? > "$T/rc"; }
+GITZILLA_INSTALL_STOP_AFTER=prereqs pd_run --from-step prereqs
+assert_eq 1 "$(rc)" "protected folder: prereqs refuses a clone in ~/Documents"
+assert_contains "$(out)" "gitzilla is in ~/Documents" "protected folder: names the folder"
+assert_contains "$(out)" "background jobs" "protected folder: says why"
+assert_contains "$(out)" "/gitzilla\" && ./install.sh --from-step prereqs" "protected folder: the move-and-continue command"
+case "$(out)" in *"When that is fixed"*) _bad "protected folder: one way forward, not two" ;; *) _ok ;; esac
+assert_eq "" "$(step_file)" "protected folder: nothing recorded"
+GITZILLA_INSTALL_STOP_AFTER=launchd pd_run --from-step launchd
+assert_eq 1 "$(rc)" "protected folder: launchd refuses too (a clone moved there after install)"
+assert_eq 0 "$(nmatch bootstrap "$T/launchctl.log")" "protected folder: no job loaded"
+GITZILLA_ALLOW_PROTECTED_DIR=1 GITZILLA_INSTALL_STOP_AFTER=prereqs pd_run --from-step prereqs
+assert_eq 0 "$(rc)" "protected folder: GITZILLA_ALLOW_PROTECTED_DIR=1 skips the check"
+rm -rf "$PD"
+# a job macOS refuses anyway ("Operation not permitted" in the agent log right after loading) stops the launchd step
+reset; write_config; touch "$T/lc.tcc"
+GITZILLA_INSTALL_STOP_AFTER=launchd run --from-step launchd
+assert_eq 1 "$(rc)" "launchd: a job macOS refuses to run fails the step"
+assert_contains "$(out)" "Operation not permitted" "launchd: quotes the reason"
+assert_contains "$(out)" "./install.sh --from-step hook" "launchd: after moving the folder, continue from hook"
+rm -f "$T/lc.tcc"
+# an old refusal already in the log does not count
+reset; write_config; mkdir -p "$STATE/log"; echo "bash: /old/bin/agent: Operation not permitted" > "$STATE/log/agent.out"
+GITZILLA_INSTALL_STOP_AFTER=launchd run --from-step launchd
+assert_eq 0 "$(rc)" "launchd: an old refusal in the log is ignored"
+
+# --- 14. note-key: Secretive is opened; a wrong clipboard is asked again, three times at most
+reset; echo "not a key" > "$T/clip"
+GITZILLA_INSTALL_STOP_AFTER=note-key runin '\n\n\n' --from-step note-key
+assert_eq 1 "$(rc)" "note-key: three wrong clipboards stop the step"
+assert_contains "$(cat "$T/open.log")" "$T/Secretive.app" "note-key: opens Secretive"
+assert_eq 2 "$(out | grep -ac 'and try again')" "note-key: asked again twice before giving up"
+assert_contains "$(out)" "the clipboard does not hold a public key line" "note-key: final reason"
+[ -e "$GITZILLA_CONFIG_DIR/push-note.pub" ] && _bad "note-key: nothing saved from a wrong clipboard" || _ok
+
+# --- 15. github-app: pre-filled form, key deletion that asks again, the installer's own test push
+FORM='https://github.com/settings/apps/new?name=gitzilla-alice&url=https%3A%2F%2Fgithub.com%2FAlice&webhook_active=true&webhook_url=https%3A%2F%2Fgitzilla.alice.workers.dev%2Fwebhook&contents=read&metadata=read&events%5B%5D=push&public=false'
+drill_event() { echo '[]' > "$T/curl/queue.json"; echo '[{"seq":1,"repo":"alice/gitzilla-drill","ref":"refs/heads/main"}]' > "$T/curl/late.json"; echo 1 > "$T/curl/late.after"; }
+gh_app_setup; drill_event
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\n' --from-step github-app
+assert_eq 0 "$(rc)" "form: github-app ok"
+assert_eq "$FORM" "$(grep -a 'apps/new' "$T/open.log")" "form: opens the new-app form with every setting but the secret in the link"
+assert_contains "$(out)" "every setting filled in except the secret" "form: says what is left to do"
+case "$(grep -a 'apps/new' "$T/open.log")" in *secret*) _bad "form: the link must never carry a secret" ;; *) _ok ;; esac
+# Enter deletes the key (the default); a "no" is asked again, and a third "no" stops
+gh_app_setup; drill_event; echo PRIVATE > "$DL/gitzilla-alice.a.private-key.pem"
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\n\n' --from-step github-app
+assert_eq 0 "$(rc)" "key deletion: Enter accepts"
+assert_eq 0 "$(ls "$DL"/*.pem 2>/dev/null | wc -l | tr -d ' ')" "key deletion: Enter deletes the key"
+gh_app_setup; drill_event; echo PRIVATE > "$DL/gitzilla-alice.a.private-key.pem"
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\nn\ny\n' --from-step github-app
+assert_eq 0 "$(rc)" "key deletion: no, then yes, continues"
+assert_contains "$(out)" "Setup cannot continue while a private key" "key deletion: explains before asking again"
+assert_eq 0 "$(ls "$DL"/*.pem 2>/dev/null | wc -l | tr -d ' ')" "key deletion: deleted after the second answer"
+gh_app_setup; drill_event; echo PRIVATE > "$DL/gitzilla-alice.a.private-key.pem"
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\nn\nn\nn\n' --from-step github-app
+assert_eq 1 "$(rc)" "key deletion: three refusals stop the step"
+assert_contains "$(out)" "private keys must not stay on disk" "key deletion: says why it stopped"
+assert_eq 1 "$(ls "$DL"/*.pem | wc -l | tr -d ' ')" "key deletion: a refused key is never deleted"
+assert_contains "$(out)" "./install.sh --from-step github-app" "key deletion: resume command"
+# end of input never deletes anything (no answer is not a yes)
+gh_app_setup; drill_event; echo PRIVATE > "$DL/gitzilla-alice.a.private-key.pem"
+GITZILLA_INSTALL_STOP_AFTER=github-app run --from-step github-app
+assert_eq 1 "$(rc)" "key deletion: no terminal, no deletion"
+assert_eq 1 "$(ls "$DL"/*.pem | wc -l | tr -d ' ')" "key deletion: key left when nobody answered"
+# the installer pushes the test commit itself when it can reach the drill repo
+gh_app_setup; drill_event; mkbare alice/gitzilla-drill
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\n' --from-step github-app
+assert_eq 0 "$(rc)" "drill push: github-app ok"
+assert_eq 2 "$(git -C "$T/remote/alice/gitzilla-drill.git" rev-list --count main)" "drill push: one commit pushed to the drill repo"
+assert_eq "gitzilla-drill.txt" "$(git -C "$T/remote/alice/gitzilla-drill.git" ls-tree --name-only main)" "drill push: only the drill file is added"
+assert_contains "$(out)" "pushed to Alice/gitzilla-drill" "drill push: says so"
+case "$(out)" in *"gh repo clone"*) _bad "drill push: no manual instructions when the push worked" ;; *) _ok ;; esac
+gh_app_setup; drill_event; mkbare alice/gitzilla-drill
+GITZILLA_DRILL_PUSH=manual GITZILLA_INSTALL_STOP_AFTER=github-app runin '\n' --from-step github-app
+assert_eq 1 "$(git -C "$T/remote/alice/gitzilla-drill.git" rev-list --count main)" "drill push: GITZILLA_DRILL_PUSH=manual pushes nothing"
+assert_contains "$(out)" "gh repo clone Alice/gitzilla-drill" "drill push manual: instructions shown"
+# no drill repo to clone: falls back to asking the person, with the reason
+gh_app_setup; drill_event
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\n' --from-step github-app
+assert_contains "$(out)" "could not push a test commit itself (git clone:" "drill push: fallback names the reason"
+# the push never arrives: the usual causes, each with its link
+gh_app_setup; echo '[]' > "$T/curl/queue.json"
+GITZILLA_INSTALL_STOP_AFTER=github-app runin '\n' --from-step github-app
+assert_eq 1 "$(rc)" "no webhook: step fails"
+assert_contains "$(out)" "The usual causes" "no webhook: lists the usual causes"
+assert_contains "$(out)" "https://github.com/settings/apps/gitzilla-alice/installations" "no webhook: link to the installation page"
+assert_contains "$(out)" "Recent Deliveries" "no webhook: points at Recent Deliveries"
+
+# --- 16. mirrors: progress per repo, one retry, git's own reason for each failure
+reset; write_config; mkbare alice/r1; mkbare alice/r2
+printf 'alice/r1 public\nalice/ghost private\nalice/r2 public\n' > "$STATE/repos.txt"
+GITZILLA_INSTALL_STOP_AFTER=mirrors run --from-step mirrors
+assert_eq 1 "$(rc)" "mirrors: failure after the retry fails the step"
+assert_contains "$(out)" "[2/3] alice/ghost" "mirrors: progress counter per repo"
+assert_contains "$(out)" "1 of 3 repos could not be copied. Trying those again" "mirrors: retries the failures once"
+assert_contains "$(out)" "[again] alice/ghost" "mirrors: the retry is visible"
+assert_contains "$(out)" "alice/ghost  [" "mirrors: git's reason in brackets"
+[ -d "$STATE/mirrors/alice__r1.git" ] && [ -d "$STATE/mirrors/alice__r2.git" ] && _ok || _bad "mirrors: repos after a failure are still copied"
+# a clean run reports how many were copied
+reset; write_config; mkbare alice/r1
+printf 'alice/r1 public\n' > "$STATE/repos.txt"
+GITZILLA_INSTALL_STOP_AFTER=mirrors run --from-step mirrors
+assert_eq 0 "$(rc)" "mirrors: clean run ok"
+assert_contains "$(out)" "1 repository mirrored" "mirrors: reports how many"
+assert_contains "$(out)" "mirrors ready and seeded" "mirrors: seeded"
+
+# --- 17. known-keys: a plain "y" is asked again; only the whole word trusts the keys
+reset; write_config; mkkey ghauth; mkkey sign
+mkdir -p "$HOME/.ssh"; cp "$T/keys/ghauth.pub" "$HOME/.ssh/github-auth.pub"
+cp "$T/keys/ghauth.pub" "$T/curl/auth.keys"; signing_json sign
+GITZILLA_INSTALL_STOP_AFTER=known-keys runin 'y\nyes\n' --from-step known-keys
+assert_eq 0 "$(rc)" "known-keys: y then yes is accepted"
+assert_contains "$(out)" "Type the whole word yes" "known-keys: explains what to type"
+[ -f "$STATE/known-keys.txt" ] && _ok || _bad "known-keys: written after yes"
+rm -f "$STATE/known-keys.txt"
+GITZILLA_INSTALL_STOP_AFTER=known-keys runin 'y\ny\ny\n' --from-step known-keys
+assert_eq 1 "$(rc)" "known-keys: never the whole word -> not trusted"
+[ -f "$STATE/known-keys.txt" ] && _bad "known-keys: must not be written without yes" || _ok
+GITZILLA_INSTALL_STOP_AFTER=known-keys runin 'no\n' --from-step known-keys
+assert_eq 1 "$(rc)" "known-keys: no stops at once"
+assert_contains "$(out)" "https://github.com/settings/keys" "known-keys: says where to remove a key that is not yours"
+
+# --- 18. self-test: the installer makes both pushes and reads the Worker's verdict from /queue
+cat > "$S/notify-test" <<STUB
+#!/bin/sh
+echo run >> "$T/notify-test.log"
+echo "test alert sent"
+STUB
+chmod +x "$S/notify-test"
+export GITZILLA_NOTIFY_TEST_CMD="$S/notify-test"
+DRILL_REMOTE="$T/remote/alice/gitzilla-drill.git"
+# the stub queue lists one event per commit of the drill repo; the level of the Nth commit is line N of curl/levels
+st_setup() { # levels...
+  reset; write_config; mk_sign_key; mkbare alice/gitzilla-drill
+  printf '%s\n' "$@" > "$T/curl/levels"
+  cat > "$T/curl/queue.auto" <<STUB
+i=0
+git -C "$DRILL_REMOTE" rev-list --reverse main 2>/dev/null | while read -r sha; do
+  i=\$((i + 1)); lvl="\$(sed -n "\${i}p" "$T/curl/levels")"
+  [ "\$lvl" = hide ] && continue
+  printf '{"seq":%s,"repo":"alice/gitzilla-drill","ref":"refs/heads/main","after":"%s","level":"%s","flags":["no-note"]}\n' "\$i" "\$sha" "\${lvl:-silent}"
+done | jq -sc .
+STUB
+}
+st_log() { cat "$STATE/install-selftest.log"; }
+st_setup silent silent warning
+runin 'y\ny\ny\n' --from-step self-test
+assert_eq 0 "$(rc)" "self-test auto: ok"
+assert_eq 3 "$(git -C "$DRILL_REMOTE" rev-list --count main)" "self-test auto: two pushes made by the installer"
+assert_eq "row1 pass|row2 pass|row3 pass" "$(st_log | paste -sd'|' -)" "self-test auto: all three rows pass"
+assert_contains "$(out)" "the Worker matched the push with your note: no alert" "self-test auto: row 1 read from the Worker"
+assert_contains "$(out)" "Row 2 result: did an orange (🟠) alert reach your phone?" "self-test auto: only the phone is asked about"
+case "$(out)" in *"Row 1 result"*|*"Row 1:"*|*"Row 2:"*) _bad "self-test auto: must not ask the person to push" ;; *) _ok ;; esac
+assert_contains "$(out)" "self-test passed" "self-test auto: passed"
+# row 1: the Worker alerted for a push that should have carried a note
+st_setup silent warning warning
+runin 'y\ny\ny\n' --from-step self-test
+assert_contains "$(st_log)" "row1 FAIL" "self-test auto: an alert on the normal push fails row 1"
+assert_contains "$(out)" "the push note did not reach it" "self-test auto: says what went wrong"
+assert_contains "$(out)" "its self-test failed" "self-test auto: the summary reports the failure"
+# row 2: no alert for a push without a note
+st_setup silent silent silent
+runin 'y\ny\n' --from-step self-test
+assert_contains "$(st_log)" "row2 FAIL" "self-test auto: no alert without a note fails row 2"
+assert_contains "$(out)" "did not alert for a push that had no note" "self-test auto: says so"
+# row 2: the Worker alerted but the phone got nothing
+st_setup silent silent critical
+runin 'n\ny\ny\n' --from-step self-test
+assert_contains "$(st_log)" "row2 FAIL" "self-test auto: alert not on the phone fails row 2"
+assert_contains "$(out)" "subscribed to the NTFY_TOPIC" "self-test auto: hint about the ntfy subscription"
+# GitHub never reports the push
+st_setup silent hide hide
+runin 'y\ny\n' --from-step self-test
+assert_contains "$(st_log)" "row1 FAIL" "self-test auto: an unreported push fails row 1"
+assert_contains "$(out)" "GitHub did not report the push" "self-test auto: says the push never arrived"
+# no drill repo to clone, or GITZILLA_DRILL_PUSH=manual: the person pushes, as before
+reset; write_config; mk_sign_key; echo '[]' > "$T/curl/queue.json"
+runin 'y\ny\nn\n' --from-step self-test
+assert_contains "$(out)" "could not push a test commit itself" "self-test fallback: says why"
+assert_contains "$(out)" "Row 1: make a SIGNED commit" "self-test fallback: asks the person to push"
+assert_eq "row1 pass|row2 pass|row3 skipped" "$(st_log | paste -sd'|' -)" "self-test fallback: answers recorded"
+# the Worker queue cannot be read: says so, and the person pushes
+reset; write_config; mkbare alice/gitzilla-drill
+runin 'y\ny\nn\n' --from-step self-test
+assert_contains "$(out)" "cannot read the Worker queue" "self-test fallback: an unreadable queue is reported"
+assert_eq 1 "$(git -C "$DRILL_REMOTE" rev-list --count main)" "self-test fallback: no push without a readable queue"
+st_setup silent silent warning
+GITZILLA_DRILL_PUSH=manual runin 'y\ny\nn\n' --from-step self-test
+assert_eq 1 "$(git -C "$DRILL_REMOTE" rev-list --count main)" "self-test manual: GITZILLA_DRILL_PUSH=manual pushes nothing"
+# Enter sends the test alert (the default); no terminal sends nothing
+st_setup silent silent warning; rm -f "$T/notify-test.log"
+runin 'y\n\ny\n' --from-step self-test
+assert_eq 1 "$(nmatch run "$T/notify-test.log")" "row 3: Enter sends the test alert"
+st_setup silent silent warning; rm -f "$T/notify-test.log"
+run --from-step self-test
+assert_eq 0 "$(nmatch run "$T/notify-test.log")" "row 3: no terminal, no test alert"
+unset GITZILLA_NOTIFY_TEST_CMD
 
 finish
