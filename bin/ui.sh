@@ -74,12 +74,13 @@ ui_wait_enter() {
 }
 
 # ui_spin_start <message>: show a spinner with the message and, after 3 s, the seconds waited. Without animation the
-# message is printed once ("… message"), so a log still says what was waited for. Always pair with ui_spin_stop (every ui_* printer and prompt stops a running spinner first, and
+# message is printed once ("… message"), so a log still says what was waited for (UI_SPIN_QUIET=1: nothing is
+# printed then; for a tool whose results are the whole output, like bin/status). Always pair with ui_spin_stop (every ui_* printer and prompt stops a running spinner first, and
 # the caller's EXIT trap should call ui_spin_stop too).
 ui_spin_start() {
   ui_spin_stop
   local msg="$1" cols
-  if [ "$UI_ANIM" != 1 ]; then printf '  … %s\n' "$msg"; return 0; fi
+  if [ "$UI_ANIM" != 1 ]; then [ -n "${UI_SPIN_QUIET:-}" ] || printf '  … %s\n' "$msg"; return 0; fi
   cols="$(tput cols 2>/dev/null)"; case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
   [ "$cols" -ge 30 ] || cols=30
   [ "${#msg}" -le $((cols - 14)) ] || msg="${msg:0:$((cols - 15))}…"

@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# status — one screen that answers "is gitzilla working on this Mac?". Read-only: it changes nothing, stores nothing
+# and asks for no Touch ID (the push-note key signs without one). Compatible with macOS bash 3.2.
+#
+# Checks, each one line (✓ fine, ! worth a look, ✗ broken) followed by the command that fixes it:
+#   install     the config exists, every install step ran, the install folder is still where the config says
+#   Worker      GET /health answers; a signed GET /queue is accepted (so the Worker knows this Mac's push-note key)
+#   hook        the global pre-push hook holds the push note and points at this install (personal profile only)
+#   jobs        the LaunchAgents are loaded and their last run exited 0
+#   repos       the watch list (repos.txt) and a local mirror for each repo
+#   gh token    gh can reach GitHub, and when the token expires (GitHub's token-expiration response header)
+#   rotation    last and next guided rotation of the gh token and the SSH key (personal profile only)
+#   orgs        the Worker of every organization joined with install.sh --join-org answers (personal profile only)
+# Exit status: 0 when nothing is broken (warnings included), 1 when at least one check is ✗.
+#
+# Env overrides (tests): GITZILLA_CURL, GITZILLA_GH_CMD, GITZILLA_LAUNCHCTL_CMD, GITZILLA_NOW, GITZILLA_GH_TIMEOUT.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/lib.sh"
+. "$here/ui.sh"
+CURL="${GITZILLA_CURL:-curl}"
+GH="${GITZILLA_GH_CMD:-gh}"
+LAUNCHCTL="${GITZILLA_LAUNCHCTL_CMD:-launchctl}"
+ROOT="$(cd "$here/.." && pwd)"
+LABEL_PREFIX="io.github.gitzilla${GITZILLA_PROFILE:+.$GITZILLA_PROFILE}"
+HOOK_MARK="# gitzilla: push note (fail-open)"
+UI_SPIN_QUIET=1 # in a pipe or a log, print the results only (no "… waiting" lines)
+BAD=0; WARN=0; TMP=""
+trap 'ui_spin_stop; [ -z "$TMP" ] || rm -rf "$TMP"' EXIT
+
+now() { echo "${GITZILLA_NOW:-$(date +%s)}"; }
+# the installer command for this profile, as the person would type it
+installer() {
+  local pre="$ROOT/install.sh"
+  if [ "${MODE:-}" = org ] && [ -n "${ORG:-}" ]; then pre="$pre --org $ORG"
+  elif [ -n "$GITZILLA_PROFILE" ]; then pre="GITZILLA_PROFILE=$GITZILLA_PROFILE $pre"; fi
+  if [ -n "${1:-}" ]; then printf '%s --from-step %s' "$pre" "$1"; else printf '%s' "$pre"; fi
+}
+ok() { ui_ok "$*"; }
+# warn|bad <what is wrong> [why / what to do] [command]
+warn() { WARN=$((WARN + 1)); ui_warn "$1"; fix "${2:-}" "${3:-}"; }
+bad() { BAD=$((BAD + 1)); ui_spin_stop; printf '  %s✗%s %s\n' "${UI_RED}" "${UI_R}" "$1"; fix "${2:-}" "${3:-}"; }
+fix() {
+  [ -z "$1" ] || ui_note "$1"
+  [ -z "$2" ] || ui_cmd "$2"
+}
+# plural <n> <word> -> "1 day", "3 days"
+plural() { if [ "$1" -eq 1 ]; then printf '%s %s' "$1" "$2"; else printf '%s %ss' "$1" "$2"; fi; }
+repos_word() { if [ "$1" -eq 1 ]; then printf '1 repository'; else printf '%s repositories' "$1"; fi; }
+ago() { if [ "$1" -le 0 ]; then printf 'today'; else printf '%s ago' "$(plural "$1" day)"; fi; }
+int_of() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+
+check_install() {
+  local step
+  step="$(cat "$STATE/install-step" 2>/dev/null)"
+  if [ "$step" = self-test ]; then ok "install complete"
+  else warn "the install is not finished (last completed step: ${step:-none})" "Continue it with:" "$(installer)"; fi
+  if [ -n "${GITZILLA_HOME:-}" ] && [ ! -d "$GITZILLA_HOME/bin" ]; then
+    bad "the install folder is gone: $GITZILLA_HOME" \
+        "The hook and the background jobs point at it. From the folder that holds gitzilla now, run:" "./install.sh --from-step hook"
+  elif [ -n "${GITZILLA_HOME:-}" ] && [ "$(cd "$GITZILLA_HOME" 2>/dev/null && pwd -P)" != "$(cd "$ROOT" && pwd -P)" ]; then
+    warn "this copy ($ROOT) is not the installed one ($GITZILLA_HOME)" "The hook and the background jobs run the installed copy."
+  fi
+}
+
+check_worker() {
+  local code cursor sig msg waiting
+  ui_spin_start "asking the Worker at $GITZILLA_URL"
+  code="$("$CURL" --max-time 10 -sS -o "$TMP/health" -w '%{http_code}' "$GITZILLA_URL/health" 2>/dev/null </dev/null)"
+  if [ "$code" != 200 ] || ! jq -e '.ok == true' "$TMP/health" >/dev/null 2>&1; then
+    bad "the Worker does not answer: $GITZILLA_URL (HTTP ${code:-none})" \
+        "Check the network first. If the Worker is gone from your Cloudflare account, deploy it again with:" "$(installer worker)"
+    return
+  fi
+  ok "Worker reachable: $GITZILLA_URL"
+  cursor="$(int_of "$(cat "$STATE/queue-cursor" 2>/dev/null)")"
+  printf '{"ts":%s}' "$(date +%s)" > "$TMP/msg"
+  ui_spin_start "signing a request with the push-note key"
+  if ! sig="$(wd_sign gitzilla-queue "$TMP/msg")"; then
+    bad "this Mac cannot sign with the push-note key" \
+        "Secretive must be running and hold the key named push-note. Open Secretive, then run this again. To set the key up again:" "$(installer note-key)"
+    return
+  fi
+  msg="$(base64 < "$TMP/msg" | tr -d '\n')"; sig="$(printf '%s' "$sig" | base64 | tr -d '\n')"
+  ui_spin_start "reading the Worker queue"
+  code="$("$CURL" --max-time 10 -sS -o "$TMP/queue" -w '%{http_code}' -H "X-Gitzilla-Auth: $msg.$sig" \
+          "$GITZILLA_URL/queue?after=$cursor" 2>/dev/null </dev/null)"
+  case "$code" in
+    200) waiting="$(jq -r '(.events // []) | length' "$TMP/queue" 2>/dev/null)"; waiting="$(int_of "$waiting")"
+         if [ "$waiting" -gt 0 ]; then ok "Worker accepts this Mac's push-note key ($(plural "$waiting" event) waiting for the next agent run)"
+         else ok "Worker accepts this Mac's push-note key"; fi ;;
+    401|403) bad "the Worker refused this Mac's push-note key (HTTP $code)" \
+                 "Usual causes: this Mac's clock is off by more than 5 minutes, or the Worker was deployed with another key. To deploy it with this key:" "$(installer worker)" ;;
+    *) bad "cannot read the Worker queue (HTTP ${code:-none})" "Try again in a minute. If it stays, see: $STATE/log/gitzilla.log" ;;
+  esac
+  if [ -f "$STATE/queue-fail-since" ]; then
+    warn "the background agent has had trouble reading the queue since $(date -r "$(int_of "$(cat "$STATE/queue-fail-since" 2>/dev/null)")" '+%Y-%m-%d %H:%M' 2>/dev/null)" \
+         "It clears on the agent's next good run (every 5 minutes). The reason is in: $STATE/log/gitzilla.log"
+  fi
+}
+
+check_hook() {
+  local dir hook line
+  dir="$(git config --global --includes --get core.hooksPath 2>/dev/null)"
+  case "$dir" in "~/"*) dir="$HOME/${dir#\~/}" ;; esac
+  hook="$dir/pre-push"
+  if [ -z "$dir" ] || [ ! -f "$hook" ] || ! grep -qxF "$HOOK_MARK" "$hook"; then
+    bad "the push hook is not installed" \
+        "Without it no push sends a note, so every push from this Mac raises an orange alert. Install it with:" "$(installer hook)"
+    return
+  fi
+  line="$(grep -xF -A1 -- "$HOOK_MARK" "$hook" | sed -n 2p)"
+  if [ ! -x "$hook" ]; then
+    bad "the push hook is not executable: $hook" "git skips a hook it cannot run. Fix it with:" "chmod +x $hook"
+  elif [ -n "${GITZILLA_HOME:-}" ] && [ "${line#*"$GITZILLA_HOME/bin/note"}" = "$line" ]; then
+    bad "the push hook points at another folder than the install ($GITZILLA_HOME)" "Point it at this install with:" "$(installer hook)"
+  else
+    ok "push hook installed: $hook"
+  fi
+}
+
+check_jobs() {
+  local jobs="agent reconcile rotate" job label out code uid missing="" failing="" names="" alog="$STATE/log/agent.out"
+  [ -z "$GITZILLA_PROFILE" ] || jobs="agent reconcile" # rotation belongs to the personal profile
+  uid="$(id -u)"
+  for job in $jobs; do
+    label="$LABEL_PREFIX.$job"
+    if ! out="$("$LAUNCHCTL" print "gui/$uid/$label" 2>/dev/null)"; then missing="${missing:+$missing, }$job"; continue; fi
+    names="${names:+$names, }$job"
+    code="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*last exit code = //p' | head -n1)"
+    case "$code" in ''|0|*never*) ;; *) failing="${failing:+$failing, }$job (exit $code)" ;; esac
+  done
+  if [ -n "$missing" ]; then
+    bad "background jobs not loaded: $missing" "Nothing checks the queue or reminds you to rotate while they are off. Load them with:" "$(installer launchd)"
+  fi
+  if [ -n "$failing" ]; then
+    if tail -n 5 "$alog" 2>/dev/null | grep -q 'Operation not permitted'; then
+      bad "background jobs failing: $failing" \
+          "macOS does not let background jobs read this folder (Documents, Desktop, Downloads and cloud folders are protected). Move gitzilla, then reinstall the hook and the jobs:" \
+          "mv \"$ROOT\" \"$HOME/gitzilla\" && cd \"$HOME/gitzilla\" && ./install.sh --from-step hook"
+    else
+      bad "background jobs failing: $failing" "Their last lines of output:" "tail -n 20 $STATE/log/*.out"
+    fi
+  elif [ -n "$names" ] && [ -z "$missing" ]; then
+    ok "background jobs loaded and healthy: $names"
+  fi
+}
+
+check_repos() {
+  local f="$STATE/repos.txt" slug vis n=0 m=0
+  if [ -f "$f" ]; then
+    while read -r slug vis; do
+      [ -n "$slug" ] || continue
+      n=$((n + 1)); [ -d "$(mirror_path "$slug")" ] && m=$((m + 1))
+    done < "$f"
+  fi
+  if [ "$n" -eq 0 ]; then
+    warn "no repositories on the watch list" "Build it with:" "$(installer repos)"
+  elif [ "$m" -lt "$n" ]; then
+    warn "$(repos_word "$n") watched, $((n - m)) without a local copy" \
+         "gitzilla can only restore a repo it has a copy of. Copy the missing ones with:" "$(installer mirrors)"
+  else
+    ok "$(repos_word "$n") watched, each with a local copy"
+  fi
+}
+
+# gh token: one request tells whether gh can reach GitHub and, from the response header, when the token expires
+check_gh() {
+  local out line d t z exp left fixcmd="$here/rotate gh"
+  [ -z "$GITZILLA_PROFILE" ] || fixcmd="GITZILLA_PROFILE=$GITZILLA_PROFILE GITZILLA_INSTALL_STOP_AFTER=prereqs $ROOT/install.sh --from-step prereqs"
+  ui_spin_start "asking GitHub about the gh token"
+  if ! out="$(wd_timeout "${GITZILLA_GH_TIMEOUT:-15}" "$GH" api -i user 2>/dev/null)"; then
+    bad "gh cannot reach GitHub with its token" "The token expired or was revoked, or there is no network. For a new token:" "$fixcmd"
+    return
+  fi
+  line="$(printf '%s\n' "$out" | tr -d '\r' | awk 'tolower($0) ~ /^github-authentication-token-expiration:/ {sub(/^[^:]*:[ ]*/, ""); print; exit}')"
+  if [ -z "$line" ]; then
+    warn "the gh token has no expiry date" "gitzilla expects a short-lived fine-grained token. Replace it with:" "$fixcmd"
+    return
+  fi
+  d="${line%% *}"; t="$(printf '%s' "$line" | awk '{print $2}')"; z="$(printf '%s' "$line" | awk '{print $3}')"
+  case "$z" in [+-][0-9][0-9][0-9][0-9]) ;; *) z=+0000 ;; esac
+  exp="$(date -j -f '%Y-%m-%d %H:%M:%S %z' "$d $t $z" +%s 2>/dev/null || date -d "$d $t $z" +%s 2>/dev/null)"
+  exp="$(int_of "$exp")"
+  if [ "$exp" -eq 0 ]; then ok "gh token valid (expires: $line)"; return; fi
+  left=$(((exp - $(now)) / 86400))
+  if [ "$exp" -le "$(now)" ]; then bad "the gh token expired on $d" "For a new token:" "$fixcmd"
+  elif [ "$left" -lt 1 ]; then warn "the gh token expires within a day ($d)" "Replace it now with:" "$fixcmd"
+  else ok "gh token valid, expires in $(plural "$left" day) ($d)"; fi
+}
+
+check_rotation() {
+  local which name last step days n age due left since rj="$STATE/rotation.json"
+  n="$(now)"
+  for which in gh ssh; do
+    case "$which" in gh) name="gh token rotation" ;; ssh) name="SSH key rotation" ;; esac
+    last="$(int_of "$(jq -r --arg k "$which" '.[$k].last // empty' "$rj" 2>/dev/null)")"
+    step="$(jq -r --arg k "$which" '.[$k].step // empty' "$rj" 2>/dev/null)"
+    days="$(wd_rotate_days "$which")"
+    case "$step" in
+      ''|null|done) ;;
+      *) warn "$name: started but not finished (last completed step: $step)" "Finish it with:" "$here/rotate $which"; continue ;;
+    esac
+    if [ "$last" -eq 0 ]; then
+      warn "$name: not done on this Mac yet" "Do the first one with:" "$here/rotate $which"; continue
+    fi
+    age=$(((n - last) / 86400)); due=$((last + days * 86400))
+    since="last one $(ago "$age")"
+    [ "$(jq -r --arg k "$which" '.[$k].start // empty' "$rj" 2>/dev/null)" != install ] || since="counted from the install, $(ago "$age")"
+    if [ "$n" -ge "$due" ]; then
+      warn "$name: due ($since; gitzilla asks every $(plural "$days" day))" "Do it with:" "$here/rotate $which"
+    else
+      left=$(((due - n + 86399) / 86400))
+      ok "$name: $since, next in $(plural "$left" day)"
+    fi
+  done
+}
+
+check_orgs() {
+  local pair org url code pairs=()
+  IFS=$' \t\n' read -r -d '' -a pairs <<< "${ORG_WORKERS:-}" || true
+  for pair in ${pairs[@]+"${pairs[@]}"}; do
+    org="${pair%%=*}"; url="${pair#*=}"
+    wd_valid_worker_url "$url" || { warn "joined org $org: its Worker URL in the config is not valid" "Join it again with:" "$ROOT/install.sh --join-org <url>"; continue; }
+    ui_spin_start "asking the $org Worker"
+    code="$("$CURL" --max-time 10 -sS -o /dev/null -w '%{http_code}' "$url/health" 2>/dev/null </dev/null)"
+    if [ "$code" = 200 ]; then ok "joined org $org: its Worker is reachable"
+    else bad "joined org $org: its Worker does not answer ($url, HTTP ${code:-none})" "Pushes to $org's repos raise alerts there while it is down. Tell your gitzilla admin."; fi
+  done
+}
+
+case "${1:-}" in
+  '') ;;
+  -h|--help|help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "usage: status" >&2; exit 2 ;;
+esac
+
+ui_title "gitzilla status${OWNER:+ · $OWNER}${GITZILLA_PROFILE:+ (profile $GITZILLA_PROFILE)}"
+echo
+if [ ! -f "$GITZILLA_CONFIG_DIR/config" ] || [ -z "${OWNER:-}" ] || [ -z "${GITZILLA_URL:-}" ]; then
+  bad "gitzilla is not installed here (no config in $GITZILLA_CONFIG_DIR)" "Install it with:" "$(installer)"
+  echo; exit 1
+fi
+TMP="$(mktemp -d)" || { bad "cannot create a temporary folder"; exit 1; }
+check_install
+check_worker
+[ -n "$GITZILLA_PROFILE" ] || check_hook
+check_jobs
+check_repos
+check_gh
+if [ -z "$GITZILLA_PROFILE" ]; then check_rotation; check_orgs; fi
+ui_spin_stop
+echo
+if [ "$BAD" -gt 0 ]; then
+  printf '  %s✗ %s%s' "${UI_RED}" "$(plural "$BAD" problem)" "${UI_R}"
+  [ "$WARN" -eq 0 ] || printf ' and %s' "$(plural "$WARN" warning)"
+  printf '. gitzilla is not fully protecting this account until the ✗ lines are fixed.\n'
+  exit 1
+elif [ "$WARN" -gt 0 ]; then
+  printf '  %s!%s gitzilla is working, with %s to look at.\n' "${UI_YELLOW}" "${UI_R}" "$(plural "$WARN" thing)"
+else
+  printf '  %s✓ Everything is working.%s\n' "${UI_GREEN}" "${UI_R}"
+fi
+exit 0

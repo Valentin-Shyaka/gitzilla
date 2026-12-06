@@ -588,6 +588,9 @@ step_worker() {
       printf 'DRILL_REPO=%q\n' "$drill"
       printf 'ALERT_TZ=%q\n' "$tz"
       [ -z "${ORG_WORKERS:-}" ] || printf 'ORG_WORKERS=%q\n' "$ORG_WORKERS" # orgs joined with --join-org
+      # rotation intervals set with bin/rotate interval
+      [ -z "${ROTATE_GH_DAYS:-}" ] || printf 'ROTATE_GH_DAYS=%q\n' "$ROTATE_GH_DAYS"
+      [ -z "${ROTATE_SSH_DAYS:-}" ] || printf 'ROTATE_SSH_DAYS=%q\n' "$ROTATE_SSH_DAYS"
       if [ "$ORG_MODE" = 1 ]; then
         printf 'MODE=org\n'
         printf 'ORG=%q\n' "$ORG_LOGIN"
@@ -1240,8 +1243,22 @@ step_first_rotation() {
   fi
   require_config
   ui_text "Your gh login is replaced by a fine-grained token that can read your repositories but cannot push, and that"
-  ui_text "expires after 7 days. From now on gitzilla reminds you every 5 days to replace it."
+  ui_text "expires after 7 days. From now on gitzilla reminds you every $(wd_rotate_days gh) days to replace it."
   "$ROTATE" gh || die "rotate gh did not finish"
+  ssh_clock_start
+}
+
+# ssh_clock_start: the SSH key was checked by this install, so its rotation interval counts from today. Without this a
+# fresh install has no `last` for ssh and the daily check asks for a key rotation the very next morning. Only when ssh
+# has no `last` and no rotation in progress; "start":"install" lets bin/status say where the date comes from
+# (bin/rotate drops it at the first real rotation).
+ssh_clock_start() {
+  local rj="$STATE/rotation.json" cur='{}'
+  if [ -s "$rj" ] && jq -e 'type == "object"' "$rj" >/dev/null 2>&1; then cur="$(cat "$rj")"; fi
+  printf '%s' "$cur" | jq -e '((.ssh.last // 0) == 0) and ((.ssh.step // null) == null)' >/dev/null 2>&1 || return 0
+  printf '%s' "$cur" | jq --argjson n "$(date +%s)" '.ssh = ((.ssh // {}) + {last: $n, step: null, start: "install"})' \
+    | atomic_write "$rj" || { ui_warn "could not start the SSH key's rotation clock ($rj); gitzilla will ask for an SSH rotation tomorrow"; return 0; }
+  ui_note "SSH key: its rotation interval counts from today (next reminder in $(wd_rotate_days ssh) days)."
 }
 
 # wait_event <base> <sha> <message>: poll /queue under a spinner until the Worker has classified the push of <sha>
@@ -1581,10 +1598,12 @@ summary() {
     ui_text "Checks     every 5 minutes (agent) and hourly (reconcile), while this Mac is awake"
   else
     ui_text "Checks     every 5 minutes (agent), hourly (reconcile), daily at 10:00 (rotate), while this Mac is awake"
-    ui_text "Rotation   a reminder to replace the gh token and the SSH key comes in 5 days"
+    ui_text "Rotation   reminders to replace the gh token every $(wd_rotate_days gh) days and the SSH key every $(wd_rotate_days ssh) days"
   fi
   say ""
   ui_text "Useful commands:"
+  ui_cmd "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }bin/gitzilla status"
+  ui_note "  check that everything is still working (changes nothing)"
   ui_cmd "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }bin/notify-test"
   ui_note "  send a test alert to every channel"
   ui_cmd "$(resume_cmd '<name>')"

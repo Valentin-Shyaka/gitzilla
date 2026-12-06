@@ -22,8 +22,8 @@ no credential that can push code.
 - **Restore** (`bin/restore`) rewinds the affected branches from the local mirrors, after you confirm.
 - **Reconcile** (`bin/reconcile`, hourly) is the backup if a webhook never arrives: it compares remote heads with
   the known ones, and watches your account for any new SSH authentication or signing key.
-- **Rotate** (`bin/rotate`, daily check) walks you through replacing the `gh` token and the SSH login key every
-  5 days.
+- **Rotate** (`bin/rotate`, daily check) walks you through replacing the `gh` token every 5 days and the SSH login
+  key every 90 days (both intervals can be changed, see Daily operation).
 
 Design record: `docs/design.md`.
 
@@ -452,12 +452,50 @@ rotation and restore dialogs. Each row says what must happen.
 | "Worker unreachable" notification | Health check failing for over an hour | Check the Cloudflare dashboard; `curl $GITZILLA_URL/health` |
 | "queue unreadable" notification | The agent could not read the Worker queue for over an hour (Mac clock off by more than 5 min, a Worker deployed without the note key, or a Secretive signing failure) | Check `log/gitzilla.log`; fix the clock, or redeploy with `install.sh --from-step worker` |
 | "New key on your GitHub account" (Mac, phone and Slack if set) | `reconcile` saw a key not in `known-keys.txt` | If you did not add it, remove it at https://github.com/settings/keys and rotate |
-| Rotation reminder dialog | gh token or SSH key is 5 days old | **Rotate now** opens a guided Terminal flow. **Snooze 1 day** delays the next prompt a day. |
+| Rotation reminder dialog | the gh token is 5 days old, or the SSH key 90 days (the dialog says how old and what the interval is) | **Rotate now** opens a guided Terminal flow of numbered steps (about 3 minutes); a step that fails ends with the command that continues it. **Snooze 1 day** delays the next prompt a day. |
+
+**Is it working?** `bin/gitzilla status` answers on one screen and changes nothing: the install, the Worker (reachable,
+and accepting this Mac's push-note key), the push hook, the background jobs, the watch list and its local copies, the
+gh token and its expiry date, and when each rotation is next due. A line is `✓` (fine), `!` (worth a look) or `✗`
+(broken), and every `!` or `✗` is followed by the command that fixes it. The exit status is 1 when a line is `✗`.
+With `GITZILLA_PROFILE=<name>` it reports on that profile.
+
+```
+$ bin/gitzilla status
+
+gitzilla status · alice
+
+  ✓ install complete
+  ✓ Worker reachable: https://gitzilla.alice.workers.dev
+  ✓ Worker accepts this Mac's push-note key
+  ✓ push hook installed: /Users/alice/.config/git/hooks/pre-push
+  ✓ background jobs loaded and healthy: agent, reconcile, rotate
+  ✓ 73 repositories watched, each with a local copy
+  ✓ gh token valid, expires in 5 days (2026-12-11)
+  ✓ gh token rotation: last one 2 days ago, next in 3 days
+  ✓ SSH key rotation: last one 6 days ago, next in 84 days
+
+  ✓ Everything is working.
+```
+
+`bin/gitzilla` is one front door for the commands you run by hand (`gitzilla status`, `install`, `rotate`,
+`test-alert`, `org`, `restore`; `gitzilla help` lists them). To type `gitzilla` from anywhere, link it into a folder on
+your `PATH`, for example `ln -s ~/gitzilla/bin/gitzilla /opt/homebrew/bin/gitzilla`. Every script still runs on its
+own too.
+
+**How often to rotate.** `bin/rotate interval` shows both intervals; `bin/rotate interval gh <days>` (1 to 30) and
+`bin/rotate interval ssh <days>` (1 to 365) change them (`ROTATE_GH_DAYS` and `ROTATE_SSH_DAYS` in the config). The
+defaults are 5 days for the gh token, which is a secret on disk and is kept short-lived on purpose, and 90 days for the
+SSH key, which cannot leave the Secure Enclave and needs Touch ID for every use, so replacing it often buys little.
+With a gh interval above 5 days the rotation steps ask for a token that expires two days after the interval.
+The SSH key's interval counts from the install (the installer has just checked the key), then from each rotation.
 
 Manual commands (run from the clone):
 
 ```
+bin/gitzilla status      # is everything working?
 bin/rotate gh | ssh      # rotate now
+bin/rotate interval      # how often gitzilla asks
 bin/rotate check         # what the daily job runs
 bin/restore --prompt <incident-file>   # incident files: ~/.local/state/gitzilla/incidents/
 bin/reconcile public | all | seed
@@ -503,7 +541,7 @@ stolen token short-lived, so there is no longer snooze).
 | `github-auth` key | Secure Enclave (Secretive), Touch ID per use | Not exportable. Used for deep checks, mirrors and restore pushes. |
 | GitHub App private key | **Not kept.** GitHub requires one to install the app and stores only the public half; the downloaded `.pem` is deleted right after install | nothing |
 | Cloudflare login | **Not kept.** `wrangler logout` after each deploy, checked on disk | nothing |
-| `gh` token | `gh`'s own credential store; fine-grained PAT, 7-day expiry, rotated every 5 days; Contents and Metadata read-only (plus pull requests and issues) | Usable for at most 7 days; it cannot push, and any push it could cause would raise an alert anyway |
+| `gh` token | `gh`'s own credential store; fine-grained PAT, 7-day expiry, rotated every 5 days (by default); Contents and Metadata read-only (plus pull requests and issues) | Usable for at most 7 days; it cannot push, and any push it could cause would raise an alert anyway |
 | Org profile `gh` token | gh's own store in the profile, `~/.config/gitzilla/org-<org>/gh/hosts.yml` (mode 700 directory); fine-grained PAT owned by the org, Contents and Metadata read-only, expiry chosen by the admin, not rotated | Read the org's code until it expires or is revoked (at https://github.com/settings/personal-access-tokens); it cannot push or change anything |
 
 What is stored where: `~/.config/gitzilla/config` (mode 600) holds only non-secret settings (login, joined org Workers,
