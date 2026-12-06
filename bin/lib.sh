@@ -187,6 +187,20 @@ wd_sign() {
   return "$rc"
 }
 
+# wd_rotate_days gh|ssh -> days between guided rotations (bin/rotate, bin/status). From the config: ROTATE_GH_DAYS
+# (default 5, 1 to 30: the token is short-lived on purpose) and ROTATE_SSH_DAYS (default 90, 1 to 365: the key cannot
+# leave the Secure Enclave, so rotating it often buys little). Anything else falls back to the default.
+wd_rotate_days() {
+  local v def max
+  case "${1:-}" in
+    gh) v="${ROTATE_GH_DAYS:-}"; def=5; max=30 ;;
+    ssh) v="${ROTATE_SSH_DAYS:-}"; def=90; max=365 ;;
+    *) return 1 ;;
+  esac
+  case "$v" in ''|*[!0-9]*) echo "$def"; return 0 ;; esac
+  if [ "${#v}" -le 3 ] && [ "$((10#$v))" -ge 1 ] && [ "$((10#$v))" -le "$max" ]; then echo "$((10#$v))"; else echo "$def"; fi
+}
+
 # ---- organizations. The personal config's ORG_WORKERS holds space-separated "<org-login>=<worker-url>" pairs
 # (install.sh --join-org writes it): pushes to that org's repos send their note to that org's Worker.
 # GitHub login, lower-cased (the Worker's LOGIN_RE); "_" for Enterprise Managed Users (<user>_<shortcode>)

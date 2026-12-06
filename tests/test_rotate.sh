@@ -693,6 +693,86 @@ rm -f "$T/lockswap.flag"
 assert_eq "99999999" "$(cat "$STATE/rotate.lock/pid" 2>/dev/null)" "lock: a taken-over lock is not removed by the old owner"
 rm -rf "$STATE/rotate.lock"
 
+# --- 15b. rotation interval (ROTATE_GH_DAYS / ROTATE_SSH_DAYS) and the guided output
+CFG="$GITZILLA_CONFIG_DIR/config"; cp "$CFG" "$T/config.orig"
+reset
+echo "Snooze 1 day" > "$T/dialog.answer"
+setrot '{gh:{last:'$NOW',step:null,snooze_until:0},ssh:{last:('$NOW'-6*86400),step:null,snooze_until:0}}'
+run check
+assert_eq 0 "$(nlines "$T/dialog.log")" "interval: ssh 6 days old is not due with the 90-day default"
+setrot '{gh:{last:'$NOW',step:null,snooze_until:0},ssh:{last:('$NOW'-90*86400),step:null,snooze_until:0}}'
+run check
+assert_eq 1 "$(nlines "$T/dialog.log")" "interval: ssh due at exactly 90 days"
+assert_contains "$(cat "$T/dialog.log")" "Time to rotate your ssh credentials (last rotated 90 days ago; gitzilla asks every 90 days)" "interval: the dialog says why now"
+reset
+echo "Snooze 1 day" > "$T/dialog.answer"
+echo 'ROTATE_SSH_DAYS=5' >> "$CFG"
+setrot '{gh:{last:'$NOW',step:null,snooze_until:0},ssh:{last:('$NOW'-6*86400),step:null,snooze_until:0}}'
+run check
+assert_eq 1 "$(nlines "$T/dialog.log")" "interval: ROTATE_SSH_DAYS=5 makes a 6-day-old key due"
+assert_contains "$(cat "$T/dialog.log")" "every 5 days" "interval: the dialog names the configured interval"
+cp "$T/config.orig" "$CFG"
+reset
+setrot '{gh:{last:0,step:null,snooze_until:0}}'
+run check
+assert_contains "$(cat "$T/dialog.log")" "not rotated on this Mac yet" "interval: a first rotation is not called N days old"
+run interval
+assert_eq 0 "$(rc)" "interval show: exit 0"
+assert_contains "$(cat "$T/out")" "gh token : asked every 5 days" "interval show: gh default"
+assert_contains "$(cat "$T/out")" "SSH key  : asked every 90 days" "interval show: ssh default"
+run interval gh 10
+assert_eq 0 "$(rc)" "interval gh 10: exit 0"
+assert_eq "ROTATE_GH_DAYS=10" "$(grep '^ROTATE_GH_DAYS=' "$CFG")" "interval gh 10: written to the config"
+assert_eq "OWNER=Alice" "$(grep '^OWNER=' "$CFG")" "interval gh 10: the rest of the config is kept"
+assert_eq 600 "$(stat -f %Lp "$CFG" 2>/dev/null || stat -c %a "$CFG")" "interval gh 10: config mode 600"
+assert_contains "$(cat "$T/out")" "expiration of at least 12 days" "interval gh 10: reminds the longer token expiry"
+run interval gh 7
+assert_eq 1 "$(grep -c '^ROTATE_GH_DAYS=' "$CFG")" "interval set twice: one line"
+assert_eq "ROTATE_GH_DAYS=7" "$(grep '^ROTATE_GH_DAYS=' "$CFG")" "interval set twice: the new value"
+run interval ssh 30
+assert_eq "ROTATE_SSH_DAYS=30" "$(grep '^ROTATE_SSH_DAYS=' "$CFG")" "interval ssh 30: written"
+sum="$(cksum < "$CFG")"
+for bad in 0 31 abc 5x -3 ''; do
+  run interval gh "$bad"
+  [ -n "$bad" ] && assert_eq 1 "$(rc)" "interval gh '$bad': refused"
+done
+run interval ssh 366; assert_eq 1 "$(rc)" "interval ssh 366: refused"
+assert_contains "$(cat "$T/out")" "from 1 to 365. Nothing changed." "interval refused: says the range"
+run interval bogus 3; assert_eq 2 "$(rc)" "interval bogus: usage"
+assert_eq "$sum" "$(cksum < "$CFG")" "interval refused: config untouched"
+# a 10-day interval asks for a token that outlives it
+cp "$T/config.orig" "$CFG"; echo 'ROTATE_GH_DAYS=10' >> "$CFG"
+reset
+echo '[]' > "$T/gh.repos.json"; echo "$OLDTOK" > "$T/gh.token"; echo "$NEWTOK" > "$T/clip"
+runin '\n' gh
+assert_eq 0 "$(rc)" "gh with a 10-day interval: exit 0"
+assert_contains "$(cat "$T/out")" "expiration Custom, $(date -u -r $((NOW + 12 * 86400)) +%F) (12 days from today)" "gh with a 10-day interval: asks for a 12-day token"
+assert_contains "$(cat "$T/out")" "gitzilla asks again in 10 days" "gh with a 10-day interval: says when the next one is"
+cp "$T/config.orig" "$CFG"
+# the guided output: numbered steps, and a failure ends with the command that continues
+reset
+echo '[]' > "$T/gh.repos.json"; echo "$OLDTOK" > "$T/gh.token"; echo "$NEWTOK" > "$T/clip"
+setrot '{gh:{last:5,step:null,snooze_until:0,start:"install"}}'
+runin '\n' gh
+assert_eq "null $NOW" "$(rj '"\(.gh.start) \(.gh.last)"')" "a finished rotation drops the installer's start mark"
+for want in "Rotate the gh token" "[1/4] new token" "[2/4] sign in" "[3/4] old token" "[4/4] repositories" "✓ gh is signed in as Alice with the new token" "✓ Old token revoked." "gh token rotation done. gitzilla asks again in 5 days."; do
+  assert_contains "$(cat "$T/out")" "$want" "gh output: '$want'"
+done
+assert_no_tokens "gh output"
+reset
+echo "$OLDTOK" > "$T/gh.token"; echo "not a token" > "$T/clip"
+runin '\n' gh
+assert_eq 1 "$(rc)" "gh bad clipboard: exit 1"
+assert_contains "$(cat "$T/out")" "✗ clipboard does not hold a github_pat_ token" "gh bad clipboard: the error"
+assert_contains "$(cat "$T/out")" "To continue, run:" "gh bad clipboard: says how to continue"
+assert_contains "$(cat "$T/out")" "$ROTATE gh" "gh bad clipboard: the exact command"
+reset
+run ssh
+assert_eq 1 "$(rc)" "ssh, no key created: exit 1"
+assert_contains "$(cat "$T/out")" "[1/5] new key" "ssh output: step header"
+assert_contains "$(cat "$T/out")" "waiting for the key $NAME to appear in Secretive" "ssh output: the wait is announced"
+assert_contains "$(cat "$T/out")" "$ROTATE ssh" "ssh, no key created: the exact command to continue"
+
 # --- 16. usage
 run bogus
 assert_eq 2 "$(rc)" "usage: exit 2"
