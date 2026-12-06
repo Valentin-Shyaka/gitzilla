@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# gitzilla <command> — one front door for the tools a person runs by hand. Each command hands over to the script that
+# does the work (exec: same arguments, same exit status), so every script still runs on its own too.
+# Compatible with macOS bash 3.2.
+#
+#   gitzilla status                    is everything working?                          bin/status
+#   gitzilla install [options]         install, or continue an install                 install.sh
+#   gitzilla rotate gh|ssh             replace the gh token or the SSH key now         bin/rotate
+#   gitzilla rotate interval [...]     how often gitzilla asks for a rotation          bin/rotate
+#   gitzilla test-alert                send a test alert to every channel              bin/notify-test
+#   gitzilla org <command>             organization admin commands                     bin/org
+#   gitzilla restore <...>             put a tampered branch back                      bin/restore
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do # follow symlinks (a link in a bin folder on PATH), relative ones included
+  dir="$(cd "$(dirname "$self")" && pwd)"
+  self="$(readlink "$self")"
+  case "$self" in /*) ;; *) self="$dir/$self" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+usage() {
+  cat <<'TXT'
+usage: gitzilla <command>
+
+  status                   is everything working? (changes nothing)
+  install [options]        install gitzilla, or continue an install
+  rotate gh|ssh            replace the gh token or the SSH key now
+  rotate interval          show how often gitzilla asks for a rotation
+  rotate interval gh|ssh <days>
+  test-alert               send a test alert to every channel
+  org <command>            organization admin commands
+  restore <...>            put a tampered branch back
+TXT
+}
+cmd="${1:-}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  status) exec bash "$here/status" "$@" ;;
+  install) exec bash "$here/../install.sh" "$@" ;;
+  rotate) exec bash "$here/rotate" "$@" ;;
+  test-alert) exec bash "$here/notify-test" "$@" ;;
+  org) exec bash "$here/org" "$@" ;;
+  restore) exec bash "$here/restore" "$@" ;;
+  -h|--help|help) usage; exit 0 ;;
+  '') usage >&2; exit 2 ;;
+  *) printf 'gitzilla: unknown command: %s\n\n' "$cmd" >&2; usage >&2; exit 2 ;;
+esac
