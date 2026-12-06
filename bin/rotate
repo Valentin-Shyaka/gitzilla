@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# rotate check|gh|ssh — guided rotation (every 5 days) of the gh CLI token (fine-grained PAT) and the owner's
-# SSH authentication key (Secretive / Secure Enclave). Compatible with macOS bash 3.2.
+# rotate check|gh|ssh|interval — guided rotation of the gh CLI token (fine-grained PAT; every 5 days unless the
+# config says otherwise) and the owner's SSH authentication key (Secretive / Secure Enclave; every 90 days).
+# Compatible with macOS bash 3.2.
 #
-#   check   daily (launchd): for gh and ssh whose `last` is >= 5 days old and `snooze_until` has passed, ask
-#           (Rotate now / Snooze 1 day). Rotate now opens Terminal running `rotate <which>`. Giving up = no action.
+#   check   daily (launchd): for gh and ssh whose `last` is at least its interval old (wd_rotate_days in bin/lib.sh:
+#           ROTATE_GH_DAYS, ROTATE_SSH_DAYS) and whose `snooze_until` has passed, ask (Rotate now / Snooze 1 day).
+#           Rotate now opens Terminal running `rotate <which>`. Giving up = no action.
+#   interval            show both intervals
+#   interval gh|ssh <days>   write ROTATE_GH_DAYS (1-30) or ROTATE_SSH_DAYS (1-365) to the config
 #   gh      new token from the clipboard -> gh login -> old token revoked -> repos.txt refreshed and seeded
 #   ssh     new Secretive key -> added on GitHub (Authentication Key) -> ~/.ssh/github-auth.pub swapped -> tested ->
 #           old key removed on GitHub -> old Secretive secret deleted. github-auth.pub changes only after the new key is
@@ -23,6 +27,7 @@
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$here/$(basename "${BASH_SOURCE[0]}")"
 . "$here/lib.sh"
+. "$here/ui.sh"
 # The gh login and ~/.ssh/github-auth.pub are shared by the whole Mac, so only the personal profile rotates them
 # (a profile's rotate would also open a Terminal that runs without the profile's environment).
 if [ -n "$GITZILLA_PROFILE" ]; then
@@ -40,7 +45,7 @@ SDIR="${GITZILLA_SECRETIVE_DIR:-$HOME/Library/Containers/com.maxgoedjen.Secretiv
 REMOTE_TPL="${GITZILLA_REMOTE_URL_TEMPLATE:-git@github.com:%s.git}"
 POLL_INTERVAL="${GITZILLA_POLL_INTERVAL:-5}"
 POLL_TIMEOUT="${GITZILLA_POLL_TIMEOUT:-600}"
-INTERVAL_SECS=$((5 * 86400))
+GH_DAYS="$(wd_rotate_days gh)"; SSH_DAYS="$(wd_rotate_days ssh)"
 SNOOZE_SECS=86400
 RJ="$STATE/rotation.json"
 OWNER_LC="$(printf '%s' "${OWNER:-}" | tr '[:upper:]' '[:lower:]')"
@@ -49,11 +54,20 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
 export GIT_TERMINAL_PROMPT=0
 
 now() { echo "${GITZILLA_NOW:-$(date +%s)}"; }
-say() { printf '%s\n' "$*"; }
-die() { printf 'rotate: %s\n' "$*" >&2; wd_log "rotate: $*"; exit 1; }
+# Output goes through bin/ui.sh (one look with install.sh): every wait is a spinner, every failure ends with the
+# command that continues the flow in hand (RETRY, set by cmd_gh and cmd_ssh).
+RETRY=""
+say() { ui_spin_stop; printf '%s\n' "$*"; }
+die() {
+  ui_err "$*"; wd_log "rotate: $*"
+  [ -z "$RETRY" ] || { ui_todo "To continue, run:"; ui_cmd "$RETRY"; } >&2
+  exit 1
+}
+day_of() { date -u -d "@$1" +%F 2>/dev/null || date -u -r "$1" +%F; }
 
 WORK=""; LOCKDIR=""
 cleanup() {
+  ui_spin_stop
   [ -n "$WORK" ] && rm -rf "$WORK"
   # only the owner of the lock (pid file == this process) removes it
   [ -n "$LOCKDIR" ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCKDIR"
@@ -93,14 +107,14 @@ rj_set() { # kind field json-value
 }
 rj_set_str() { rj_set "$1" "$2" "$(jq -n --arg s "$3" '$s')"; }
 rj_step() { rj_set_str "$1" step "$2"; }
-rj_done() { # kind: last = now, step = null, in one write
+rj_done() { # kind: last = now, step = null, in one write ("start" is the installer's mark on a clock it started)
   mkdir -p "$STATE" || return 1
-  rj_cur | jq --arg k "$1" --argjson n "$(now)" '.[$k] = ((.[$k] // {}) + {last: $n, step: null}) | .[$k] |= with_entries(select(.key | startswith("old_") | not))' | atomic_write "$RJ"
+  rj_cur | jq --arg k "$1" --argjson n "$(now)" '.[$k] = ((.[$k] // {}) + {last: $n, step: null}) | .[$k] |= with_entries(select((.key | startswith("old_") | not) and .key != "start"))' | atomic_write "$RJ"
 }
 
 # --- terminal / dialog --------------------------------------------------------------------------------------
 # ask_enter <prompt>: wait for the owner; non-zero when stdin is closed
-ask_enter() { local a; printf '%s ' "$1"; read -r a || { echo; return 1; }; return 0; }
+ask_enter() { local a; ui_spin_stop; printf '  %s→%s %s ' "${UI_CYAN}" "${UI_R}" "$1"; read -r a || { echo; return 1; }; return 0; }
 
 # dialog <message> <button1,button2> -> prints the button, or TIMEOUT (gave up / failure)
 dialog() {
@@ -129,15 +143,17 @@ launch_terminal() { # gh|ssh
 
 # --- check --------------------------------------------------------------------------------------------------
 cmd_check() {
-  local which last snooze n ans
+  local which last snooze n ans days age
   n="$(now)"
   for which in gh ssh; do
     last="$(rj_get "$which" last)"; snooze="$(rj_get "$which" snooze_until)"
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     case "$snooze" in ''|*[!0-9]*) snooze=0 ;; esac
-    [ $((n - last)) -ge "$INTERVAL_SECS" ] || continue
+    days="$(wd_rotate_days "$which")"
+    [ $((n - last)) -ge $((days * 86400)) ] || continue
     [ "$n" -ge "$snooze" ] || continue
-    ans="$(dialog "Time to rotate your $which credentials." "Rotate now,Snooze 1 day")"
+    if [ "$last" -gt 0 ]; then age="last rotated $(((n - last) / 86400)) days ago"; else age="not rotated on this Mac yet"; fi
+    ans="$(dialog "Time to rotate your $which credentials ($age; gitzilla asks every $days days). It takes about 3 minutes." "Rotate now,Snooze 1 day")"
     case "$ans" in
       "Rotate now") wd_log "rotate: $which rotation started from check"; launch_terminal "$which" ;;
       "Snooze 1 day") rj_set "$which" snooze_until $((n + SNOOZE_SECS)) || wd_log "rotate: cannot write rotation.json"
@@ -249,8 +265,9 @@ gh_login() { printf '%s' "$1" | $GH auth login --with-token >/dev/null 2>&1; }
 
 cmd_gh() {
   set +x   # never trace: tokens live in variables here
-  local step next fresh=0 tok="" old="" who code ans
+  local step next fresh=0 tok="" old="" who code exp n
   [ -n "${OWNER:-}" ] || die "no OWNER in config"
+  RETRY="$(wd_cli 'rotate gh' "$SELF gh")"
   take_flow_lock
   step="$(rj_get gh step)"
   case "$step" in ""|null|done) fresh=1 ;; esac
@@ -261,16 +278,23 @@ cmd_gh() {
     *) next=open-page ;;
   esac
 
+  ui_title "Rotate the gh token"
   if [ "$next" = open-page ]; then
+    ui_step 1 4 "new token" "you create it on GitHub; the page opens in your browser"
     $OPEN "https://github.com/settings/personal-access-tokens/new" </dev/null >/dev/null 2>&1
-    cat <<'TXT'
-Create the new token with exactly these settings, then copy it (github_pat_...):
-  - Fine-grained personal access token, expiration 7 days
-  - Resource owner: you; Repository access: All repositories
-  - Contents: read; Metadata: read; Pull requests: read and write; Issues: read and write
-TXT
+    # the token must outlive the interval, with two days to spare for a snooze
+    if [ "$GH_DAYS" -eq 5 ]; then exp="7 days"
+    else exp="Custom, $(day_of $(($(now) + (GH_DAYS + 2) * 86400))) ($((GH_DAYS + 2)) days from today)"; fi
+    ui_todo "Create the new token with exactly these settings, then copy it (github_pat_...):"
+    ui_text "- Fine-grained personal access token, expiration $exp"
+    ui_text "- Resource owner: you; Repository access: All repositories"
+    ui_text "- Contents: read; Metadata: read; Pull requests: read and write; Issues: read and write"
     rj_step gh open-page || die "cannot write rotation.json"
     next=read-token
+  elif [ "$next" = read-token ]; then
+    ui_step 1 4 "new token" "continuing an earlier run"
+    ui_todo "Copy the new token (github_pat_...) again. GitHub shows a token only once: if you no longer have it,"
+    ui_text "create another at https://github.com/settings/personal-access-tokens/new and delete the unused one."
   fi
   if [ "$next" = read-token ]; then
     ask_enter "Press Enter once the token is on the clipboard:" || die "no input; run rotate gh again"
@@ -287,6 +311,9 @@ TXT
       die "that is the current token; create a new one"
     fi
     rj_step gh capture-old || die "cannot write rotation.json"
+    ui_ok "token read; the clipboard was cleared"
+    ui_step 2 4 "sign in" "gh switches to the new token; the old one is kept until the new one works"
+    ui_spin_start "signing gh in with the new token"
     if ! gh_login "$tok"; then
       [ -n "$old" ] && gh_login "$old"
       die "gh auth login failed; previous login restored. Run rotate gh again"
@@ -297,35 +324,43 @@ TXT
       die "new token belongs to '${who:-unknown}', not $OWNER; old token restored. Create it on the right account"
     fi
     rj_step gh login || die "cannot write rotation.json"
+    ui_ok "gh is signed in as $who with the new token"
     next=revoke-old
   fi
   if [ "$next" = revoke-old ]; then
+    ui_step 3 4 "old token" "revoked, so a copy of it is worth nothing"
     code=""
     if [ -n "$old" ]; then
+      ui_spin_start "revoking the old token"
       code="$(printf '%s' "$old" | jq -Rc '{credentials: [.]}' | $CURL --max-time 15 -sS -o /dev/null -w '%{http_code}' -X POST \
               -H 'Content-Type: application/json' --data-binary @- https://api.github.com/credentials/revoke 2>/dev/null)"
+      ui_spin_stop
     fi
     if [ "$code" = 202 ] && [ "$fresh" -eq 1 ]; then
-      say "Old token revoked."
+      ui_ok "Old token revoked."
     else
       # a resumed run cannot be sure which token was revoked: the owner confirms the deletion
       $OPEN "https://github.com/settings/personal-access-tokens" </dev/null >/dev/null 2>&1
       if [ "$fresh" -eq 0 ]; then
-        say "This run resumed an earlier one. At https://github.com/settings/personal-access-tokens delete the OLD token (the one created before today) and keep the new one."
+        ui_todo "This run resumed an earlier one. At https://github.com/settings/personal-access-tokens delete the OLD token (the one created before today) and keep the new one."
       else
-        say "Delete the OLD token at https://github.com/settings/personal-access-tokens"
+        ui_todo "Delete the OLD token at https://github.com/settings/personal-access-tokens"
       fi
-      printf 'Have you deleted it? [y/N] '
-      read -r ans || ans=""
-      case "$ans" in y|Y|yes|YES) ;; *) die "old token not confirmed deleted; run rotate gh again to resume" ;; esac
+      ui_ask_yes "Have you deleted it?" || die "old token not confirmed deleted; run rotate gh again to resume"
     fi
     tok=""; old=""
     rj_step gh revoke-old || die "cannot write rotation.json"
   fi
+  ui_step 4 4 "repositories" "the watch list follows what the new token can see"
+  ui_spin_start "refreshing the repository list and mirrors (Touch ID may ask for a new repo)"
   repos_refresh
+  ui_spin_stop
+  n="$(grep -c . "$STATE/repos.txt" 2>/dev/null)"; n="${n:-0}"
+  ui_ok "$n repositories on the watch list"
   rj_done gh || die "cannot write rotation.json"
   wd_log "rotate: gh token rotated"
-  say "gh token rotation done."
+  echo
+  ui_ok "gh token rotation done. gitzilla asks again in $GH_DAYS days."
 }
 
 # --- ssh ----------------------------------------------------------------------------------------------------
@@ -376,6 +411,7 @@ export_rollback() {
 PHASE=""; NEWB_G=""
 on_signal() {
   trap - INT TERM HUP
+  ui_spin_stop
   case "$PHASE" in
     add) add_rollback "$NEWB_G" ;;
     export) export_rollback "$NEWB_G" ;;
@@ -388,8 +424,9 @@ on_signal() {
 }
 
 cmd_ssh() {
-  local step next name pub newblob oldblob prev i attempts found fp nfp out ans rc cur n pubs
+  local step next name pub newblob oldblob prev i attempts found fp nfp out rc cur n pubs warned=0 h3=0
   [ -n "${OWNER:-}" ] || die "no OWNER in config"
+  RETRY="$(wd_cli 'rotate ssh' "$SELF ssh")"
   take_flow_lock
   trap on_signal INT TERM HUP
   prev="$SSHDIR/github-auth.prev.pub"
@@ -405,16 +442,21 @@ cmd_ssh() {
     *) next=create ;;
   esac
 
+  ui_title "Rotate the SSH authentication key"
+  [ "$next" = create ] || ui_note "Continuing an earlier run (last finished step: $step)."
   if [ "$next" = create ]; then
-    name="github-auth-$(date -u -d "@$(now)" +%F 2>/dev/null || date -u -r "$(now)" +%F)"
-    say "In Secretive, create a new key named exactly: $name"
-    say "(Secretive -> + -> name: $name, Require authentication: Touch ID). Waiting for it to appear in $SDIR ..."
+    name="github-auth-$(day_of "$(now)")"
+    ui_step 1 5 "new key" "made inside this Mac's Secure Enclave; it cannot be copied off"
+    ui_todo "In Secretive, create a new key named exactly: $name"
+    ui_text "Secretive → + → Name: $name → Require authentication: Touch ID"
+    ui_spin_start "waiting for the key $name to appear in Secretive (up to $(((POLL_TIMEOUT + 59) / 60)) min)"
     attempts="$(poll_attempts)"; i=0; pubs=""
     while [ "$i" -lt "$attempts" ]; do
       pubs="$(secretive_pubs "$name")"
       [ -n "$pubs" ] && break
       i=$((i + 1)); sleep "$POLL_INTERVAL"
     done
+    ui_spin_stop
     [ -n "$pubs" ] || die "no Secretive key named $name appeared; run rotate ssh again"
     n="$(printf '%s\n' "$pubs" | wc -l | tr -d ' ')"
     [ "$n" -eq 1 ] || die "$n Secretive keys are named $name*; keep exactly one and run rotate ssh again"
@@ -425,6 +467,7 @@ cmd_ssh() {
     out="$(SSH_AUTH_SOCK="$SECRETIVE_SOCK" $SSH_ADD -L 2>/dev/null </dev/null)"
     printf '%s\n' "$out" | blob_in "$newblob" /dev/stdin || die "the new key is not loaded in the Secretive agent; check Secretive and run rotate ssh again"
     rj_set_str ssh name "$name" && rj_set_str ssh pub "$pub" && rj_set_str ssh old_blob "" && rj_step ssh create || die "cannot write rotation.json"
+    ui_ok "new key found in Secretive: $name"
     next=add
   fi
   pub="$(rj_get ssh pub)"
@@ -435,14 +478,17 @@ cmd_ssh() {
     PHASE=add
     kk_add "$pub" || die "cannot update known-keys.txt"
     head -n1 "$pub" | $PBCOPY >/dev/null 2>&1
+    ui_step 2 5 "add it on GitHub" "GitHub must know the new key before this Mac switches to it"
     $OPEN "https://github.com/settings/ssh/new" </dev/null >/dev/null 2>&1
-    say "The public key is on the clipboard. Paste it at https://github.com/settings/ssh/new"
-    say "and set Key type to: Authentication Key (not Signing Key). Waiting for it on github.com/$OWNER_LC.keys ..."
+    ui_todo "The public key is on the clipboard. Paste it at https://github.com/settings/ssh/new"
+    ui_text "and set Key type to: Authentication Key (not Signing Key)."
+    ui_spin_start "waiting for the new key on github.com/$OWNER_LC.keys (up to $(((POLL_TIMEOUT + 59) / 60)) min)"
     attempts="$(poll_attempts)"; i=0; found=0
     while [ "$i" -lt "$attempts" ]; do
       keys_has "$newblob" && { found=1; break; }
       i=$((i + 1)); sleep "$POLL_INTERVAL"
     done
+    ui_spin_stop
     if [ "$found" -ne 1 ]; then
       add_rollback "$newblob"; PHASE=""
       if signing_has "$newblob"; then
@@ -453,12 +499,16 @@ cmd_ssh() {
     PHASE=""
     $PBCOPY </dev/null >/dev/null 2>&1
     rj_step ssh add || die "cannot write rotation.json"
+    ui_ok "GitHub lists the new key; the clipboard was cleared"
     next=export
   fi
 
   if [ "$next" = export ]; then
+    ui_step 3 5 "switch and test" "the old key stays on GitHub until the new one has worked"; h3=1
     # the new key must still be on GitHub: after a failed test the owner may have deleted it to abandon it
+    ui_spin_start "checking the new key is still on GitHub"
     keys_has "$newblob"; rc=$?
+    ui_spin_stop
     if [ "$rc" -eq 1 ]; then
       msg="~/.ssh is unchanged"
       if [ "$(blob_of "$SSHDIR/github-auth.pub")" = "$newblob" ]; then
@@ -495,54 +545,73 @@ cmd_ssh() {
   fi
 
   if [ "$next" = test ]; then
+    [ "$h3" = 1 ] || ui_step 3 5 "switch and test" "the old key stays on GitHub until the new one has worked"
     PHASE=export
-    if ! ssh_test; then
+    ui_spin_start "testing the new key against GitHub (Touch ID will ask)"
+    ssh_test; rc=$?
+    ui_spin_stop
+    if [ "$rc" -ne 0 ]; then
       export_rollback "$newblob"; PHASE=""
       die "ssh -T git@github.com did not authenticate with the new key. Run rotate ssh again to retry, or $DELETE_HINT to abandon it"
     fi
     PHASE=""; trap - INT TERM HUP
     rj_step ssh test || die "cannot write rotation.json"
+    ui_ok "this Mac now uses the new key, and GitHub accepts it"
     next=remove-old
   fi
   oldblob="$(rj_get ssh old_blob)"; [ "$oldblob" = none ] && oldblob=""
 
   if [ "$next" = remove-old ]; then
+    ui_step 4 5 "remove the old key from GitHub" "a key left there is one more way in"
+    [ -n "$oldblob" ] || ui_note "There was no previous key: nothing to remove."
     if [ -n "$oldblob" ]; then
       [ -f "$prev" ] && [ "$(blob_of "$prev")" = "$oldblob" ] || die "the previous key file ($prev) is missing or changed; cannot continue safely"
       fp="$(ssh-keygen -lf "$prev" 2>/dev/null | awk '{print $2}')"
       nfp="$(ssh-keygen -lf "$pub" 2>/dev/null | awk '{print $2}')"
       $OPEN "https://github.com/settings/keys" </dev/null >/dev/null 2>&1
-      say "Delete the OLD authentication key at https://github.com/settings/keys"
-      say "  delete: $fp (the previous key)"
-      say "  keep:   $nfp (the new key $(rj_get ssh name))"
-      say "Waiting for the old key to disappear while the new one stays ..."
+      ui_todo "Delete the OLD authentication key at https://github.com/settings/keys"
+      ui_text "  delete: $fp (the previous key)"
+      ui_text "  keep:   $nfp (the new key $(rj_get ssh name))"
+      ui_spin_start "waiting for the old key to disappear from GitHub while the new one stays"
       attempts="$(poll_attempts)"; i=0; found=0
       while [ "$i" -lt "$attempts" ]; do
         if keys_fetch; then
           if blob_in "$oldblob" "$WORK/keys"; then :
           elif blob_in "$newblob" "$WORK/keys"; then found=1; break
-          else say "Both keys are gone from GitHub: add the NEW key ($nfp) again."; fi
+          elif [ "$warned" = 0 ]; then
+            warned=1
+            ui_warn "Both keys are gone from GitHub: add the NEW key ($nfp) again."
+            ui_spin_start "waiting for the new key to be back on GitHub"
+          fi
         fi
         i=$((i + 1)); sleep "$POLL_INTERVAL"
       done
+      ui_spin_stop
       [ "$found" -eq 1 ] || die "the old key is still on github.com/$OWNER_LC.keys, or the new key is missing; fix it, then run rotate ssh again"
-      ssh_test || die "ssh -T git@github.com no longer authenticates with the new key; nothing was cleaned up. Fix it, then run rotate ssh again"
+      ui_spin_start "testing the new key once more (Touch ID will ask)"
+      ssh_test; rc=$?
+      ui_spin_stop
+      [ "$rc" -eq 0 ] || die "ssh -T git@github.com no longer authenticates with the new key; nothing was cleaned up. Fix it, then run rotate ssh again"
+      ui_ok "old key removed from GitHub; the new one still works"
     fi
     rj_step ssh remove-old || die "cannot write rotation.json"
     next=secretive-cleanup
   fi
 
   if [ "$next" = secretive-cleanup ]; then
+    ui_step 5 5 "clean up" "the old secret leaves this Mac too"
+    [ -n "$oldblob" ] || ui_note "There was no previous key: nothing to delete."
     if [ -n "$oldblob" ]; then
       fp="$(ssh-keygen -lf "$prev" 2>/dev/null | awk '{print $2}')"
       [ -n "$fp" ] || die "cannot fingerprint the previous key"
       while :; do
-        say "In Secretive, delete the OLD secret (fingerprint $fp)."
+        ui_todo "In Secretive, delete the OLD secret (fingerprint $fp)."
         ask_enter "Press Enter to check:" || die "no input; run rotate ssh again to finish the cleanup"
         out="$(SSH_AUTH_SOCK="$SECRETIVE_SOCK" $SSH_ADD -l 2>/dev/null </dev/null)"; rc=$?
-        if [ "$rc" -ge 2 ]; then say "Cannot reach the Secretive agent; try again."; continue; fi
-        case "$out" in *"$fp"*) say "The old key is still in Secretive." ;; *) break ;; esac
+        if [ "$rc" -ge 2 ]; then ui_warn "Cannot reach the Secretive agent; try again."; continue; fi
+        case "$out" in *"$fp"*) ui_warn "The old key is still in Secretive." ;; *) break ;; esac
       done
+      ui_ok "old secret deleted from Secretive"
     fi
     rj_step ssh secretive-cleanup || die "cannot write rotation.json"
   fi
@@ -551,12 +620,40 @@ cmd_ssh() {
   rm -f "$prev"
   rj_done ssh || die "cannot write rotation.json"
   wd_log "rotate: ssh key rotated"
-  say "ssh key rotation done."
+  echo
+  ui_ok "ssh key rotation done. gitzilla asks again in $SSH_DAYS days."
+}
+
+# --- interval ------------------------------------------------------------------------------------------------
+# interval: show both intervals. interval gh|ssh <days>: write the config line (ROTATE_GH_DAYS / ROTATE_SSH_DAYS).
+cmd_interval() {
+  local which="${1:-}" days="${2:-}" var max cfg="$GITZILLA_CONFIG_DIR/config"
+  if [ -z "$which" ]; then
+    ui_title "Rotation intervals"
+    ui_text "gh token : asked every $GH_DAYS days   (change: $(wd_cli 'rotate interval' "$SELF interval") gh <1-30>)"
+    ui_text "SSH key  : asked every $SSH_DAYS days  (change: $(wd_cli 'rotate interval' "$SELF interval") ssh <1-365>)"
+    return 0
+  fi
+  case "$which" in
+    gh) var=ROTATE_GH_DAYS; max=30 ;;
+    ssh) var=ROTATE_SSH_DAYS; max=365 ;;
+    *) echo "usage: rotate interval [gh|ssh <days>]" >&2; exit 2 ;;
+  esac
+  case "$days" in ''|*[!0-9]*|????*) die "$which interval: give a number of days from 1 to $max. Nothing changed." ;; esac
+  days=$((10#$days))
+  [ "$days" -ge 1 ] && [ "$days" -le "$max" ] || die "$which interval: give a number of days from 1 to $max. Nothing changed."
+  [ -f "$cfg" ] || die "no config ($cfg): install gitzilla first. Nothing changed."
+  ( umask 077; { grep -v "^$var=" "$cfg"; printf '%s=%s\n' "$var" "$days"; } | atomic_write "$cfg" ) || die "cannot write $cfg"
+  chmod 600 "$cfg" 2>/dev/null
+  wd_log "rotate: $which interval set to $days days"
+  ui_ok "$which rotation: gitzilla now asks every $days days"
+  [ "$which" != gh ] || [ "$days" -le 5 ] || ui_note "Give each new token an expiration of at least $((days + 2)) days; the rotation steps say so."
 }
 
 case "${1:-}" in
   check) cmd_check ;;
   gh) cmd_gh ;;
   ssh) cmd_ssh ;;
-  *) echo "usage: rotate check|gh|ssh" >&2; exit 2 ;;
+  interval) shift; cmd_interval "$@" ;;
+  *) echo "usage: rotate check|gh|ssh|interval [gh|ssh <days>]" >&2; exit 2 ;;
 esac

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# gitzilla <command> — one front door for the tools a person runs by hand. Each command hands over to the script that
+# does the work (exec: same arguments, same exit status), so every script still runs on its own too.
+# Compatible with macOS bash 3.2.
+#
+#   gitzilla status                    is everything working?                          bin/status
+#   gitzilla install [options]         install, or continue an install                 install.sh
+#   gitzilla relink                    point the hook and the jobs at this folder      install.sh --relink
+#   gitzilla rotate gh|ssh             replace the gh token or the SSH key now         bin/rotate
+#   gitzilla rotate interval [...]     how often gitzilla asks for a rotation          bin/rotate
+#   gitzilla test-alert                send a test alert to every channel              bin/notify-test
+#   gitzilla org <command>             organization admin commands                     bin/org
+#   gitzilla restore <...>             put a tampered branch back                      bin/restore
+#   gitzilla version                   the installed version                           VERSION
+#
+# GITZILLA_CLI=gitzilla is exported when `gitzilla` on PATH is this script (a symlink to it counts; the Homebrew
+# wrapper sets it itself): the tools then print "gitzilla rotate gh" where they would print a script's path.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do # follow symlinks (a link in a bin folder on PATH), relative ones included
+  dir="$(cd "$(dirname "$self")" && pwd)"
+  self="$(readlink "$self")"
+  case "$self" in /*) ;; *) self="$dir/$self" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+usage() {
+  cat <<'TXT'
+usage: gitzilla <command>
+
+  status                   is everything working? (changes nothing)
+  install [options]        install gitzilla, or continue an install
+  relink                   point the push hook and the background jobs at this
+                           folder (after moving it, or after switching to Homebrew)
+  rotate gh|ssh            replace the gh token or the SSH key now
+  rotate interval          show how often gitzilla asks for a rotation
+  rotate interval gh|ssh <days>
+  test-alert               send a test alert to every channel
+  org <command>            organization admin commands
+  restore <...>            put a tampered branch back
+  version                  print the installed version
+TXT
+}
+onpath="$(command -v gitzilla 2>/dev/null)"
+if [ -n "$onpath" ] && [ "$onpath" -ef "$self" ]; then GITZILLA_CLI=gitzilla; export GITZILLA_CLI; fi
+cmd="${1:-}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  status) exec bash "$here/status" "$@" ;;
+  install) exec bash "$here/../install.sh" "$@" ;;
+  relink) exec bash "$here/../install.sh" --relink "$@" ;;
+  version|--version|-v) v="$(head -n1 "$here/../VERSION" 2>/dev/null)"; printf 'gitzilla %s\n' "${v:-unknown}"; exit 0 ;;
+  rotate) exec bash "$here/rotate" "$@" ;;
+  test-alert) exec bash "$here/notify-test" "$@" ;;
+  org) exec bash "$here/org" "$@" ;;
+  restore) exec bash "$here/restore" "$@" ;;
+  -h|--help|help) usage; exit 0 ;;
+  '') usage >&2; exit 2 ;;
+  *) printf 'gitzilla: unknown command: %s\n\n' "$cmd" >&2; usage >&2; exit 2 ;;
+esac

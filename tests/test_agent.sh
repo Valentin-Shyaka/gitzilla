@@ -572,6 +572,15 @@ if [ -f "$REAL_SCAN" ] && [ -n "$NODE_BIN" ]; then
   PATH="$(dirname "$NODE_BIN"):$PATH" poll
   assert_contains "$(jq -c '.[0].flags' "$STATE/incidents/1.json")" payload "payload: flag"
   assert_eq critical "$(jq -r '.[0].level' "$STATE/incidents/1.json")" "payload: critical"
+  # a config that names an install folder that is gone (a moved clone, a clone replaced by a package): the agent
+  # uses the folder it runs from, so the scan still happens
+  cp "$GITZILLA_CONFIG_DIR/config" "$T/config.keep"; echo "GITZILLA_HOME=$T/moved-away/gitzilla" >> "$GITZILLA_CONFIG_DIR/config"
+  reset_state
+  ev 1 alice/app refs/heads/stager $BASE $STAGER warning | set_events
+  PATH="$(dirname "$NODE_BIN"):$PATH" poll
+  assert_contains "$(jq -c '.[0].flags' "$STATE/incidents/1.json")" payload "stale GITZILLA_HOME: the scan still runs from the agent's own folder"
+  case "$(jq -c '.[0].flags' "$STATE/incidents/1.json")" in *scan-failed*) _bad "stale GITZILLA_HOME: scan-failed" ;; *) _ok ;; esac
+  cp "$T/config.keep" "$GITZILLA_CONFIG_DIR/config"
   export GITZILLA_SCAN_CMD="$T/scan-ok.sh"
 else
   _bad "payload: $REAL_SCAN or a usable node not found"

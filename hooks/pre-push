@@ -15,7 +15,7 @@ GITZILLA_HOME="@GITZILLA_HOME@"
 ZERO=0000000000000000000000000000000000000000
 # GUI git clients run hooks with a minimal PATH. Homebrew's dirs are APPENDED (fallbacks only), so the chained hooks
 # below still see the caller's PATH order (nvm, pyenv, mise, ... first). The scanner takes node from
-# scanner/node-path and bin/note takes jq from jq-path anyway.
+# node-path and bin/note takes jq from jq-path (both in ~/.config/gitzilla) anyway.
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; export PATH
 input="$(cat)"
 
