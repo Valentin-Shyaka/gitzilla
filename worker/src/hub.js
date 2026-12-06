@@ -326,7 +326,7 @@ export class Hub extends DurableObject {
         ({ level, flags } = classifyOrg({ ...push, sender: p.sender ?? null, webflow: p.webflow === true }, ctx, recent));
         push.pusher = login;
       } else {
-        ({ level, flags } = classify(push, await this.hasNote(p.repo, p.ref, p.after, now), recent));
+        ({ level, flags } = classify({ ...push, webflow: p.webflow === true }, await this.hasNote(p.repo, p.ref, p.after, now), recent));
       }
       // burst window: every non-silent push (personal mode: silent exactly when noted)
       if (level !== "silent") await st.put(unKey(push.ts, p.delivery), { repo: p.repo, ref: p.ref, ts: push.ts });

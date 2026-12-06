@@ -21,6 +21,8 @@ const local = (ts, tz) =>
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   }).format(new Date(ts * 1000)) + ` (${tz})`;
 
+// Flags that get a few plain words in the alert. web-flow: the push's commits name GitHub itself as the committer.
+const FLAG_WORDS = { "web-flow": "web-flow (merged or edited on github.com)" };
 const ALERT_LIST_MAX = 10;
 const TITLE_REPOS_MAX = 5;
 
@@ -43,7 +45,7 @@ export function formatAlert(events, tz = "UTC") {
     ? [...events.filter((e) => e.level === "critical"), ...events.filter((e) => e.level !== "critical")]
     : events;
   const lines = ordered.slice(0, ALERT_LIST_MAX).map((e) => {
-    const flags = (e.flags ?? []).join(", ") || "-";
+    const flags = (e.flags ?? []).map((f) => FLAG_WORDS[f] ?? f).join(", ") || "-";
     if (e.kind === "disarmed") {
       return `gitzilla disarmed: ${cap(e.repo)}\nTime: ${utc(e.ts)} / ${local(e.ts, tz)}\nFlags: ${flags}`;
     }

@@ -81,6 +81,38 @@ describe("POST /webhook", () => {
       ["critical", ["no-note", "forced"]],
     ]);
   });
+  it("labels a push whose tip was committed by GitHub's web-flow (a merge on github.com), still a warning", async () => {
+    const web = { committer: { username: "web-flow" } };
+    await hook("push", pushPayload({ after: "4".repeat(40), head_commit: { id: "4".repeat(40), ...web } }));
+    // not the pushed tip, another committer, no head_commit (a deleted branch), junk, forced: all stay no-note
+    await hook("push", pushPayload({ after: "5".repeat(40), head_commit: { id: "6".repeat(40), ...web } }));
+    await hook("push", pushPayload({ after: "7".repeat(40), head_commit: { id: "7".repeat(40), committer: { username: "owner" } } }));
+    await hook("push", pushPayload({ after: "8".repeat(40), head_commit: null }));
+    await hook("push", pushPayload({ after: "9".repeat(40), head_commit: "web-flow" }));
+    await hook("push", pushPayload({ after: "a".repeat(40), forced: true, head_commit: { id: "a".repeat(40), ...web } }));
+    at(20);
+    await alarm();
+    const { events: ev } = await events();
+    // the queue does not keep the order the webhooks came in: look each push up by its commit
+    const by = Object.fromEntries(ev.map((e) => [e.after[0], [e.level, e.flags]]));
+    expect(by).toEqual({
+      4: ["warning", ["web-flow"]],
+      5: ["warning", ["no-note"]],
+      7: ["warning", ["no-note"]],
+      8: ["warning", ["no-note"]],
+      9: ["warning", ["no-note"]],
+      a: ["critical", ["no-note", "forced"]],
+    });
+    expect(ev.some((e) => "webflow" in e)).toBe(false); // the queue event keeps its shape
+  });
+  it("a note beats the web-flow label: silent", async () => {
+    expect((await postNote()).status).toBe(204);
+    await hook("push", pushPayload({ head_commit: { id: note.new_sha, committer: { username: "web-flow" } } }));
+    at(20);
+    await alarm();
+    const { events: ev } = await events();
+    expect(ev.map((e) => [e.level, e.flags.includes("web-flow")])).toEqual([["silent", false]]);
+  });
   it("a note arriving 15 s after the webhook still counts", async () => {
     await hook("push", pushPayload());
     at(15);

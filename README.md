@@ -429,7 +429,9 @@ Bots and the web UI:
 - Commits made in GitHub's web UI (merges, edits) carry no note either. `WEB_FLOW` decides what a push whose every
   commit is by GitHub's `web-flow` gets: `orange` (the default) or `silent` (never for a forced push). Set it with
   `GITZILLA_WEB_FLOW=silent ./install.sh --org <org> --from-step worker` (press Enter to keep the secrets); the value is
-  saved in the profile's config and kept on later redeploys.
+  saved in the profile's config and kept on later redeploys. `silent` trusts the committer named in each commit,
+  which the person who makes the commit writes, so it trades some safety for fewer alerts: keep `orange` unless the
+  merge alerts are too many.
 
 ## Alert channels
 
@@ -452,6 +454,13 @@ Bots and the web UI:
   sent none). Org flags include `unenrolled` (the pusher is not a member), `no-note` (a member pushed without a note),
   `bot` and `web-flow`. Every alert ends with the line
   `If this wasn't you: revoke tokens at https://github.com/settings/applications`.
+- `Flags: web-flow (merged or edited on github.com)` replaces `no-note` when the newest commit of the push names
+  GitHub's `web-flow` as its committer: a pull request merged, or a file edited, in the browser. (An org Worker asks
+  that of every commit of the push.) The label is a hint, not proof, and on a personal Worker it changes nothing
+  else: the alert is still orange, it still counts towards a burst, and a forced push is never labelled. The
+  committer is a field of the commit, written by whoever makes it, and a stolen token can also merge a pull request
+  through GitHub's API. So when you see the label and did not merge or edit anything on github.com yourself, treat
+  the alert like any other.
 
 ## Drill
 
@@ -464,7 +473,7 @@ rotation and restore dialogs. Each row says what must happen.
 | You see | It means | Do |
 |---|---|---|
 | Nothing | Pushes you made carry a note; all is quiet | nothing |
-| Orange alert | A push with no note from this Mac (or the Worker was unreachable when you pushed, or you used `--no-verify`). GitHub web-UI merges and bot commits (Dependabot, Actions) also have no note | If it was you, ignore it. If not, treat it as red. |
+| Orange alert | A push with no note from this Mac (or the Worker was unreachable when you pushed, or you used `--no-verify`). GitHub web-UI merges and bot commits (Dependabot, Actions) also have no note; a web-UI merge or edit says `Flags: web-flow (merged or edited on github.com)` | If it was you, ignore it. If not, treat it as red. |
 | Red alert | Force-push, burst across repos, unsigned commit, polin-guard hit, or "gitzilla disarmed" (app uninstalled, suspended or repos removed) | Open the restore dialog (below), then revoke tokens at https://github.com/settings/applications and rotate keys |
 | Red alert + restore dialog for a GitHub web-UI merge or a bot commit | gitzilla only trusts commits signed by keys in your `allowed_signers`; GitHub's web-flow signature is not trusted, so these commits count as unsigned | If it was your own merge or your bot, choose **Ignore** |
 | "Restore N branches?" dialog | The agent found rewritten branches | **Restore** pushes the old tips back from the mirrors (`--force-with-lease`; branches that moved on are skipped and listed). **Details** shows them. **Ignore** does nothing. A typical incident costs up to 2 Touch IDs: one for the agent's deep check, and one for the restore push if you answer the dialog more than 2 minutes later |

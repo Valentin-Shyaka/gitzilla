@@ -13,6 +13,15 @@ describe("classify", () => {
   it("not noted -> warning no-note", () => {
     expect(classify(push(), false, [])).toEqual({ level: "warning", flags: ["no-note"] });
   });
+  it("web-flow only relabels an un-noted push: same level, same burst counting, never when forced or noted", () => {
+    expect(classify(push({ webflow: true }), false, [])).toEqual({ level: "warning", flags: ["web-flow"] });
+    expect(classify(push({ webflow: true, before: Z }), false, []).flags).toEqual(["web-flow", "created"]);
+    expect(classify(push({ webflow: true, forced: true }), false, [])).toEqual({ level: "critical", flags: ["no-note", "forced"] });
+    expect(classify(push({ webflow: true }), true, [])).toEqual({ level: "silent", flags: [] });
+    expect(classify(push({ webflow: "yes" }), false, []).flags).toEqual(["no-note"]);
+    const recent = [un("o/a", "refs/heads/main"), un("o/b", "refs/heads/main")];
+    expect(classify(push({ repo: "o/c", webflow: true }), false, recent)).toEqual({ level: "critical", flags: ["web-flow", "burst"] });
+  });
   it("not noted, forced -> critical no-note,forced", () => {
     expect(classify(push({ forced: true }), false, [])).toEqual({ level: "critical", flags: ["no-note", "forced"] });
   });

@@ -2,8 +2,12 @@
 export const BURST_WINDOW_S = 600;
 const ZERO = "0".repeat(40);
 
-// push: {repo, ref, before, after, forced, ts}; noted: a matching signed note exists;
+// push: {repo, ref, before, after, forced, ts, webflow}; noted: a matching signed note exists;
 // recentUnnoted: earlier un-noted pushes {repo, ref, ts}. Returns {level, flags}.
+// webflow (the newest commit names GitHub's web-flow as its committer: a merge or an edit made on github.com) only
+// changes the label of an un-noted push from "no-note" to "web-flow", so the alert says where the push came from.
+// It never changes the level: the committer is a field of the commit, which whoever pushes can set, and a stolen
+// token can merge through GitHub's API. A forced push is never labelled web-flow (the web UI does not force-push).
 export function classify(push, noted, recentUnnoted) {
   const flags = [];
   if (noted) {
@@ -11,7 +15,7 @@ export function classify(push, noted, recentUnnoted) {
     if (push.after === ZERO) flags.push("deleted");
     return { level: "silent", flags };
   }
-  flags.push("no-note");
+  flags.push(push.webflow === true && !push.forced ? "web-flow" : "no-note");
   if (push.forced) flags.push("forced");
 
   const recent = recentUnnoted.filter((p) => push.ts - p.ts <= BURST_WINDOW_S && p.ts <= push.ts);
