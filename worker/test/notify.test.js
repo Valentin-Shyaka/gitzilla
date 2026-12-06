@@ -11,6 +11,13 @@ const base = {
 afterEach(() => vi.restoreAllMocks());
 
 describe("formatAlert", () => {
+  it("says in words what web-flow means, stays orange, and ends with the revoke line", () => {
+    const { title, body, priority } = formatAlert([{ ...base, forced: false, level: "warning", flags: ["web-flow", "created"] }]);
+    expect(title.startsWith("🟠 gitzilla:")).toBe(true);
+    expect(priority).toBe(3);
+    expect(body).toContain("Flags: web-flow (merged or edited on github.com), created");
+    expect(body.endsWith(REVOKE)).toBe(true);
+  });
   it("critical forced push", () => {
     const { title, body, priority } = formatAlert([base], "Africa/Kigali");
     expect(title.startsWith("🔴 gitzilla:")).toBe(true);

@@ -222,6 +222,14 @@ function orgPushFields(p, env) {
   return { org: true, sender, webflow, web_flow: env.WEB_FLOW === "silent" ? "silent" : "orange" };
 }
 
+// Personal mode: the newest commit of the push (head_commit, which must be the pushed tip) names GitHub's web-flow
+// as its committer: a pull request merged, or a file edited, on github.com. Used for the alert's label only
+// (classify.js). Org mode keeps its stricter test above (every commit), because there it can silence a push.
+function webTip(p) {
+  const h = p.head_commit;
+  return Boolean(h) && typeof h === "object" && h.id === p.after && h.committer?.username === "web-flow";
+}
+
 async function handleWebhook(request, env) {
   const body = new Uint8Array(await request.arrayBuffer());
   if (!env.WEBHOOK_SECRET ||
@@ -245,6 +253,7 @@ async function handleWebhook(request, env) {
     }
     const push = { repo: repo.toLowerCase(), ref: p.ref, before: p.before, after: p.after, forced: p.forced === true };
     if (orgMode(env)) Object.assign(push, orgPushFields(p, env));
+    else if (webTip(p)) push.webflow = true;
     await hub.receivePush(delivery, push, now);
     return new Response(null, { status: 202 });
   }
