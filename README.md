@@ -80,23 +80,39 @@ Add the same public key at https://github.com/settings/keys as a **Signing key**
 
 ## Install
 
+With [Homebrew](https://brew.sh) (it installs `gh`, `jq` and Node.js for you):
+
+```
+brew install --cask secretive
+brew install valentin-shyaka/gitzilla/gitzilla
+gitzilla install
+```
+
+Or from a clone:
+
 ```
 git clone https://github.com/Valentin-Shyaka/gitzilla ~/gitzilla && cd ~/gitzilla && ./install.sh
 ```
+
+Both are the same installer. This page writes commands the clone way (`./install.sh ...`, `bin/rotate gh`); with
+Homebrew the same commands are `gitzilla install ...`, `gitzilla rotate gh` and so on (`gitzilla help` lists them),
+and the installer prints them in that form.
 
 The install takes about 20 minutes, most of it in the browser (Cloudflare and GitHub). It opens with what to have
 ready, numbers every step (`[3/11] worker · deploys your alert service to Cloudflare`) and ends with a summary of what
 now runs. When a step stops, the last lines say what went wrong and give the exact command that continues from there.
 
-**Where to clone.** Not in `~/Documents`, `~/Desktop`, `~/Downloads` or an iCloud / cloud-storage folder: macOS does
+**Where to clone** (Homebrew installs somewhere safe by itself). Not in `~/Documents`, `~/Desktop`, `~/Downloads` or an iCloud / cloud-storage folder: macOS does
 not let background jobs read those, so the LaunchAgents would fail on every run ("Operation not permitted"). The
 installer refuses such a place before it sets anything up and prints the `mv` command to run
 (`GITZILLA_ALLOW_PROTECTED_DIR=1` skips the check, for a Mac where `/bin/bash` was given access).
 
 Keep the clone where it is: the hook, the LaunchAgents and the config point at it. If you move or delete it, the
 hook stops scanning and sending notes (pushes still go through, each one an orange alert, and every push prints
-"install dir ... not found") until you rerun `./install.sh --from-step hook` from the new place or remove the hook
-(Uninstall). The installer is resumable:
+"install dir ... not found") until you run `./install.sh --relink` from the new place or remove the hook
+(Uninstall). `--relink` points the hook, the LaunchAgents and the config at the folder it runs from and does nothing
+else; `bin/gitzilla status` warns when they point somewhere else. A Homebrew install keeps one path across upgrades,
+so it needs no relink. The installer is resumable:
 `~/.local/state/gitzilla/install-step` holds the last completed step and a rerun continues after it;
 `--from-step <name>` forces a start point (and runs everything after it).
 
@@ -146,7 +162,7 @@ included dotfile counts, and is used as it is):
   subdirectory, a hook that loads files next to itself via `$(dirname "$0")` must use absolute paths instead.
   Keep `gitzilla-prev/` (it only holds that link); if it goes missing, rerun `--from-step hook`.
 
-The step also records the absolute `node` (`scanner/node-path`) and `jq` (`~/.config/gitzilla/jq-path`),
+The step also records the absolute `node` and `jq` (`~/.config/gitzilla/node-path` and `jq-path`),
 and the hook appends `/opt/homebrew/bin:/usr/local/bin` to `PATH` as fallbacks (your own hooks keep your PATH order), so pushes from GUI clients (GitHub Desktop, Tower,
 Xcode) still scan and send notes.
 
@@ -184,7 +200,7 @@ Files: config in `~/.config/gitzilla/`, state and logs in `~/.local/state/gitzil
 
 ### Upgrading
 
-After `git pull` in the clone, redeploy the Worker before relying on anything new, and in particular before
+After `git pull` in the clone, or `brew upgrade gitzilla`, redeploy the Worker before relying on anything new, and in particular before
 `bin/notify-test`: a Worker deployed by an older version rejects the test alert, and `notify-test` then prints
 `test alert not sent: worker returned 400`.
 
@@ -197,6 +213,13 @@ After `git pull` in the clone, redeploy the Worker before relying on anything ne
   webhook secret into the existing app (`https://github.com/settings/apps/<app-name>/advanced`; the step asks for it),
   and subscribe the ntfy app on your phone to the new topic (unsubscribe from the old one). The later steps rerun as
   well; each keeps what is already in place.
+
+- From a clone to Homebrew: `brew install valentin-shyaka/gitzilla/gitzilla`, then `gitzilla relink`. Your config,
+  secrets, mirrors and GitHub App stay as they are; once `gitzilla status` is clean you can delete the clone.
+
+Nothing is written into the install folder, so an upgrade loses nothing: settings are in `~/.config/gitzilla`, state
+in `~/.local/state/gitzilla`. A Homebrew install builds the Worker in `~/.local/state/gitzilla/worker-build` (a clone
+builds it in `worker/`).
 
 ### Profiles
 
@@ -478,10 +501,10 @@ gitzilla status · alice
   ✓ Everything is working.
 ```
 
-`bin/gitzilla` is one front door for the commands you run by hand (`gitzilla status`, `install`, `rotate`,
-`test-alert`, `org`, `restore`; `gitzilla help` lists them). To type `gitzilla` from anywhere, link it into a folder on
-your `PATH`, for example `ln -s ~/gitzilla/bin/gitzilla /opt/homebrew/bin/gitzilla`. Every script still runs on its
-own too.
+`bin/gitzilla` is one front door for the commands you run by hand (`gitzilla status`, `install`, `relink`, `rotate`,
+`test-alert`, `org`, `restore`, `version`; `gitzilla help` lists them). Homebrew puts `gitzilla` on your `PATH`. From a
+clone, link it into a folder on your `PATH` to type `gitzilla` from anywhere, for example
+`ln -s ~/gitzilla/bin/gitzilla /usr/local/bin/gitzilla`. Every script still runs on its own too.
 
 **How often to rotate.** `bin/rotate interval` shows both intervals; `bin/rotate interval gh <days>` (1 to 30) and
 `bin/rotate interval ssh <days>` (1 to 365) change them (`ROTATE_GH_DAYS` and `ROTATE_SSH_DAYS` in the config). The
@@ -571,10 +594,11 @@ profiles' directories too).
    If `~/.local/state/gitzilla/install-set-hookspath` exists, the installer set `core.hooksPath` (to the
    directory in that file): undo it with `git config --global --unset core.hooksPath`.
 2. Delete the GitHub App: https://github.com/settings/apps, your `gitzilla-<login>` app, Advanced, Delete.
-3. Delete the Worker: `cd worker && npx wrangler login && npx wrangler delete && npx wrangler logout`.
+3. Delete the Worker: `cd worker && npx wrangler login && npx wrangler delete && npx wrangler logout` (Homebrew
+   install: `cd ~/.local/state/gitzilla/worker-build` instead of `cd worker`).
 4. Delete the `push-note` key in Secretive, the ntfy subscription, the ntfy call token (if any) and the Slack webhook (if any); delete the drill
    repo if you like.
-5. `rm -rf ~/.config/gitzilla ~/.local/state/gitzilla`, then delete the clone.
+5. `rm -rf ~/.config/gitzilla ~/.local/state/gitzilla`, then delete the clone (Homebrew: `brew uninstall gitzilla`).
 
 ## Tests
 

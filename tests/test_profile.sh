@@ -51,7 +51,7 @@ assert_eq "gitzilla (org-acme): warning" "$(cat "$T/ntitle.log")" "profile: wd_n
 rm -rf "$HOME/.config" "$HOME/.local"
 
 # --- 2. invalid profiles die (names that would land on a personal file or directory are refused too)
-RESERVED="config jq-path log mirrors incidents install-step install-set-hookspath install-secrets-rotated queue-cursor
+RESERVED="config jq-path node-path worker-build log mirrors incidents install-step install-set-hookspath install-secrets-rotated queue-cursor
 queue-fail-since queue-notified health-notified health-fail-since reconcile-all-at allowed_signers gh
 gh-token-checked-at gh-token-notified"
 for bad in Org -x a_b a.b "a/b" .. "a b" "${P40}1" "org-acme
@@ -61,7 +61,7 @@ x" $RESERVED; do
   case "$o" in *SURVIVED*) _bad "invalid profile '$bad': lib must stop" ;; *) _ok ;; esac
   assert_contains "$o" "GITZILLA_PROFILE" "invalid profile '$bad': says which setting"
 done
-assert_contains "$(GITZILLA_PROFILE=install-step bash -c '. "$1"' _ "$LIB" 2>&1)" "not a name gitzilla uses for its own files (config jq-path log" "invalid profile: the error lists the reserved names"
+assert_contains "$(GITZILLA_PROFILE=install-step bash -c '. "$1"' _ "$LIB" 2>&1)" "not a name gitzilla uses for its own files (config jq-path node-path worker-build log" "invalid profile: the error lists the reserved names"
 assert_eq no "$([ -e "$HOME/.config/gitzilla" ] || [ -e "$HOME/.local/state/gitzilla" ] && echo yes || echo no)" "invalid profile: nothing created"
 # every dot-free name bin/* or install.sh writes directly under the config or state dir is reserved (a profile name
 # has no dot, so names with one cannot collide)

@@ -38,11 +38,21 @@
 # Install-time setting: GITZILLA_DRILL_REPO (name of the throwaway drill repo; default gitzilla-drill), saved in the
 # config as DRILL_REPO by the worker step. GITZILLA_ALERT_TZ (IANA zone for the local time in alerts; default: the
 # config's ALERT_TZ, else the Mac's zone from /etc/localtime), deployed as the Worker var ALERT_TZ and saved in the
-# config. GITZILLA_LOCALTIME (tests) replaces /etc/localtime; GITZILLA_NODE_PATH_FILE (tests) replaces scanner/node-path.
+# config. GITZILLA_LOCALTIME (tests) replaces /etc/localtime; GITZILLA_NODE_PATH_FILE (tests) replaces
+# ~/.config/gitzilla/node-path.
+#
+# install.sh --relink: point the push hook, the LaunchAgents and the config at the folder this script runs from, and
+# nothing else (no step is rerun, the install progress is untouched). For an install folder that was moved, or replaced
+# by a package (a clone that becomes a Homebrew install).
+#
+# Nothing is written into the install folder: a package manager owns it and replaces it on upgrade. The Worker is built
+# in place only in a clone; from a package (a Homebrew keg, or any folder this user cannot write) worker/ is copied to
+# $STATE/worker-build and built there. GITZILLA_WORKER_BUILD=copy|inplace forces one (tests).
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USAGE="usage: install.sh [--from-step <name>]
        install.sh --org <org-login> [--from-step <name>]
-       install.sh --join-org <https-worker-url>"
+       install.sh --join-org <https-worker-url>
+       install.sh --relink"
 # --org picks the profile, so it is read before bin/lib.sh chooses the config and state directories.
 ORG_LOGIN=""; org_set=0
 _args=("$@"); _i=0
@@ -143,11 +153,13 @@ wait_enter() { ui_wait_enter "$@"; }
 # Every failure ends with the exact command that continues the install: the EXIT trap prints it for the step that was
 # running (CUR_STEP), or for RESUME_STEP when the fix belongs to an earlier step. resume_cmd <step> builds the command
 # for this kind of install (personal, --org <login>, or a named profile).
-CUR_STEP=""; RESUME_STEP=""
+CUR_STEP=""; RESUME_STEP=""; RELINK=""
+relink_cmd() { printf '%s%s' "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }" "$(wd_cli relink './install.sh --relink')"; }
 resume_cmd() {
-  local pre="./install.sh"
-  if [ "$org_set" = 1 ]; then pre="./install.sh --org $ORG_LOGIN"
-  elif [ -n "$GITZILLA_PROFILE" ]; then pre="GITZILLA_PROFILE=$GITZILLA_PROFILE ./install.sh"; fi
+  local pre
+  pre="$(wd_cli install ./install.sh)"
+  if [ "$org_set" = 1 ]; then pre="$pre --org $ORG_LOGIN"
+  elif [ -n "$GITZILLA_PROFILE" ]; then pre="GITZILLA_PROFILE=$GITZILLA_PROFILE $pre"; fi
   printf '%s --from-step %s' "$pre" "$1"
 }
 on_exit() {
@@ -155,7 +167,8 @@ on_exit() {
   ui_spin_stop
   if [ "$rc" -ne 0 ] && [ -n "$CUR_STEP" ]; then
     { printf '  %s→%s When that is fixed, continue with:\n' "${UI_CYAN}" "${UI_R}"
-      printf '      %s%s%s\n' "${UI_B}" "$(resume_cmd "${RESUME_STEP:-$CUR_STEP}")" "${UI_R}"; } >&2
+      if [ -n "$RELINK" ]; then printf '      %s%s%s\n' "${UI_B}" "$(relink_cmd)" "${UI_R}"
+      else printf '      %s%s%s\n' "${UI_B}" "$(resume_cmd "${RESUME_STEP:-$CUR_STEP}")" "${UI_R}"; fi; } >&2
   fi
 }
 trap on_exit EXIT
@@ -365,7 +378,7 @@ wrangler_tokens_left() { # prints the offending files
 # worker_die <msg>: log out of wrangler (best effort), report any credential still on disk, then die.
 worker_die() {
   local left
-  ( cd "$here/worker" && "$NPX" wrangler logout ) >/dev/null 2>&1
+  ( cd "$WORKER_DIR" && "$NPX" wrangler logout ) >/dev/null 2>&1
   left="$(wrangler_tokens_left | tr '\n' ' ')"
   [ -z "$left" ] || set -- "$1 (wrangler credentials remain in: $left- delete them)"
   die "$1"
@@ -443,15 +456,38 @@ admin_pubkey() {
   printf '%s %s\n' "$t" "$b"
 }
 
-# in_worker <command...>: run it in worker/ (the wrangler project).
-in_worker() { ( cd "$here/worker" && "$@" ); }
+# WORKER_DIR: the wrangler project that npm and wrangler run in (they write node_modules and .wrangler there).
+# worker_dir_init picks it: worker/ itself in a clone; a copy in $STATE/worker-build when gitzilla runs from a package
+# (a Homebrew keg is replaced on every upgrade and is not ours to write into) or from a folder this user cannot write.
+# The copy's sources are refreshed on every run; its node_modules are kept (npm ci decides whether they are current).
+WORKER_DIR="$here/worker"
+worker_dir_init() {
+  local mode="${GITZILLA_WORKER_BUILD:-}" f
+  if [ -z "$mode" ]; then
+    case "$(cd "$here" && pwd -P)" in
+      */Cellar/*) mode=copy ;;
+      *) if [ -w "$here/worker" ]; then mode=inplace; else mode=copy; fi ;;
+    esac
+  fi
+  if [ "$mode" != copy ]; then WORKER_DIR="$here/worker"; return 0; fi
+  WORKER_DIR="$STATE/worker-build"
+  mkdir -p "$WORKER_DIR/src" || die "cannot create $WORKER_DIR"
+  find "$WORKER_DIR/src" -mindepth 1 -delete 2>/dev/null
+  cp -R "$here/worker/src/." "$WORKER_DIR/src/" || die "cannot copy the Worker sources to $WORKER_DIR"
+  for f in package.json package-lock.json wrangler.toml; do
+    cp "$here/worker/$f" "$WORKER_DIR/$f" || die "cannot copy worker/$f to $WORKER_DIR"
+  done
+}
+
+# in_worker <command...>: run it in the wrangler project.
+in_worker() { ( cd "$WORKER_DIR" && "$@" ); }
 
 # put_secret <NAME>: the value on stdin goes to `wrangler secret put` on its stdin ("${WNAME[@]}": --name
 # gitzilla-<org> in org mode, nothing for the personal Worker). wrangler's progress output is dropped; what it says on
 # failure (stderr, held in memory only) is shown.
 put_secret() {
   local err
-  err="$(cd "$here/worker" && "$NPX" wrangler secret put "$1" "${WNAME[@]}" 2>&1 >/dev/null)" && return 0
+  err="$(cd "$WORKER_DIR" && "$NPX" wrangler secret put "$1" "${WNAME[@]}" 2>&1 >/dev/null)" && return 0
   ui_spin_stop
   printf '%s\n' "$err" | tail -n 8 | sed 's/^/    /' >&2
   return 1
@@ -461,6 +497,7 @@ step_worker() {
   # a plain profile has no Worker of its own: without --name, deploy / secret put would hit the personal Worker "gitzilla"
   [ -z "$GITZILLA_PROFILE" ] || [ "$ORG_MODE" = 1 ] || die "profile $GITZILLA_PROFILE: the worker step is not available in a profile yet (it would deploy over the personal Worker 'gitzilla' and replace its secrets); Worker deploys for an org profile come with ./install.sh --org <org-login>. Nothing changed. If this profile already has a config for its own Worker in $GITZILLA_CONFIG_DIR/config, continue with: GITZILLA_PROFILE=$GITZILLA_PROFILE ./install.sh --from-step github-app"
   [ -s "$PUBFILE" ] || { RESUME_STEP=note-key; die "no $PUBFILE: run the note-key step first"; }
+  worker_dir_init
   local owner pub out url rc put wsec topic slack nums ctok left last mode=fresh ans drill app tz admin="" orgvars=() wdel="" wf=""
   if [ "$ORG_MODE" = 1 ]; then
     owner="$ORG_LOGIN"
@@ -499,7 +536,7 @@ step_worker() {
   ui_todo "Cloudflare sign-in: a browser window opens. Sign in (or create a free account) and click Allow."
   ui_note "Then the Worker is deployed; wrangler's own output follows."
   (
-    cd "$here/worker" || exit 1
+    cd "$WORKER_DIR" || exit 1
     "$NPX" wrangler login || exit 1
     if [ "$ORG_MODE" = 1 ]; then
       "$NPX" wrangler deploy "${WNAME[@]}" --var "ALERT_TZ:$tz" "${orgvars[@]}" 2>&1 | tee "$out"
@@ -575,7 +612,7 @@ step_worker() {
     fi
   fi
 
-  ( cd "$here/worker" && "$NPX" wrangler logout ) >/dev/null 2>&1 || worker_die "wrangler logout failed"
+  ( cd "$WORKER_DIR" && "$NPX" wrangler logout ) >/dev/null 2>&1 || worker_die "wrangler logout failed"
   left="$(wrangler_tokens_left)"
   [ -z "$left" ] || die "wrangler credentials remain in: $left (delete them, then rerun --from-step worker)"
 
@@ -876,7 +913,23 @@ install_standalone() {
 #     works for hooks in any language and any shape. A hook that was not executable stays so: git ignored it, and the
 #     standalone hook ignores it too;
 #   - no hook: install the standalone hook.
-# Also records the absolute node (scanner/node-path) and jq ($GITZILLA_CONFIG_DIR/jq-path) for hooks run by GUI clients.
+# Also records the absolute node and jq ($GITZILLA_CONFIG_DIR/node-path and jq-path) for hooks run by GUI clients.
+# config_home_sync: the config's GITZILLA_HOME (bin/agent finds restore and the scanner through it) follows the folder
+# the hook and the LaunchAgents are pointed at. The worker step writes the whole config; this keeps that one line
+# right when only the folder changed (a moved clone, a clone replaced by a package).
+config_home_sync() {
+  local cfg="$GITZILLA_CONFIG_DIR/config" cur
+  [ -f "$cfg" ] || return 0
+  cur="$( . "$cfg" 2>/dev/null; printf '%s' "${GITZILLA_HOME:-}" )"
+  [ "$cur" != "$GITZILLA_HOME" ] || return 0
+  ( umask 077; { grep -v '^GITZILLA_HOME=' "$cfg"; printf 'GITZILLA_HOME=%q\n' "$GITZILLA_HOME"; } | atomic_write "$cfg" ) \
+    || die "cannot write $cfg"
+  chmod 600 "$cfg"
+  wd_log "install: config now names $GITZILLA_HOME as the install folder (was ${cur:-unset})"
+  ui_ok "config updated: gitzilla now runs from $GITZILLA_HOME"
+  [ -z "$cur" ] || ui_note "(it named $cur before)"
+}
+
 step_hook() {
   # one global pre-push hook serves every profile; routing notes per profile comes later
   if [ -n "$GITZILLA_PROFILE" ]; then
@@ -885,6 +938,7 @@ step_hook() {
   fi
   case "$GITZILLA_HOME" in *\"*|*\$*|*\`*|*\\*) die "unsupported characters in $GITZILLA_HOME" ;; esac
   [ -f "$here/hooks/pre-push" ] || die "hooks/pre-push not found next to install.sh"
+  config_home_sync
   local dir set_path=0 tmp prev link existing
   dir="$(git config --global --includes --get core.hooksPath 2>/dev/null)"
   case "$dir" in "~") dir="$HOME" ;; "~/"*) dir="$HOME/${dir#\~/}" ;; esac
@@ -954,7 +1008,8 @@ record_tool_paths() {
   n="$(node -p process.execPath 2>/dev/null </dev/null)" || n=""
   [ -x "$n" ] || n="$(command -v node 2>/dev/null)"
   j="$(command -v jq 2>/dev/null)"
-  case "$n" in /*) printf '%s\n' "$n" | atomic_write "${GITZILLA_NODE_PATH_FILE:-$GITZILLA_HOME/scanner/node-path}" || die "cannot write scanner/node-path" ;; esac
+  # in the config folder, not the install folder: a package upgrade replaces the install folder
+  case "$n" in /*) mkdir -p "$GITZILLA_CONFIG_DIR" && printf '%s\n' "$n" | atomic_write "${GITZILLA_NODE_PATH_FILE:-$GITZILLA_CONFIG_DIR/node-path}" || die "cannot write node-path" ;; esac
   case "$j" in /*) mkdir -p "$GITZILLA_CONFIG_DIR" && printf '%s\n' "$j" | atomic_write "$GITZILLA_CONFIG_DIR/jq-path" || die "cannot write jq-path" ;; esac
   return 0
 }
@@ -1191,6 +1246,7 @@ render() {
 step_launchd() {
   local dir="$HOME/Library/LaunchAgents" job label plist uid out n jobs="agent reconcile rotate" alog="$STATE/log/agent.out" before
   protected_dir_check
+  config_home_sync
   case "$GITZILLA_HOME$STATE$GITZILLA_CONFIG_DIR" in *\&*|*\|*|*\<*|*\>*|*\\*) die "unsupported characters in install paths" ;; esac
   mkdir -p "$dir" "$STATE/log" || die "cannot create $dir"
   uid="$(id -u)"
@@ -1500,13 +1556,30 @@ join_org() {
   ui_cmd "bin/org approve $login $fp"
 }
 
+# relink_here (install.sh --relink): point the push hook, the LaunchAgents and the config at this folder. Runs the hook
+# step (personal profile only) and the launchd step, and nothing else: no other step, no change to the install
+# progress. A failure names --relink as the command to run again.
+relink_here() {
+  require_config
+  [ -s "$STEPFILE" ] || die "gitzilla is not installed for this profile yet (no $STEPFILE); run the installer instead: $(resume_cmd prereqs | sed 's/ --from-step prereqs$//')"
+  ui_title "Pointing gitzilla at $GITZILLA_HOME"
+  RELINK=1
+  if [ -z "$GITZILLA_PROFILE" ]; then CUR_STEP=hook; step_hook; fi
+  CUR_STEP=launchd; step_launchd
+  CUR_STEP=""
+  echo
+  ui_ok "The push hook, the background jobs and the config now use $GITZILLA_HOME."
+  ui_note "Check with: ${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }$(wd_cli status "$GITZILLA_HOME/bin/gitzilla status")"
+}
+
 # ---------------------------------------------------------------------------------------------------------------
-from=""; join=""; join_set=0
+from=""; join=""; join_set=0; relink=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --from-step) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; from="$2"; shift ;;
     --join-org) [ $# -ge 2 ] || { echo "$JOIN_USAGE" >&2; exit 2; }; join="$2"; join_set=1; shift ;;
     --org) shift ;; # read (and checked) before bin/lib.sh, above
+    --relink) relink=1 ;;
     -h|--help) echo "$USAGE"; echo "steps: $STEPS"; exit 0 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
@@ -1516,6 +1589,11 @@ if [ "$join_set" = 1 ]; then
   [ -z "$from" ] || { echo "install: --join-org and --from-step do not combine" >&2; exit 2; }
   [ "$org_set" = 0 ] || { echo "install: --join-org and --org do not combine (join from your personal gitzilla, without --org)" >&2; exit 2; }
   join_org "$join"
+  exit 0
+fi
+if [ "$relink" = 1 ]; then
+  [ -z "$from" ] || { echo "install: --relink and --from-step do not combine" >&2; exit 2; }
+  relink_here
   exit 0
 fi
 if [ -n "$from" ]; then
@@ -1602,9 +1680,9 @@ summary() {
   fi
   say ""
   ui_text "Useful commands:"
-  ui_cmd "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }bin/gitzilla status"
+  ui_cmd "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }$(wd_cli status 'bin/gitzilla status')"
   ui_note "  check that everything is still working (changes nothing)"
-  ui_cmd "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }bin/notify-test"
+  ui_cmd "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }$(wd_cli test-alert bin/notify-test)"
   ui_note "  send a test alert to every channel"
   ui_cmd "$(resume_cmd '<name>')"
   ui_note "  rerun one step and everything after it"

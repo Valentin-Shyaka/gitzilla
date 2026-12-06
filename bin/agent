@@ -9,6 +9,11 @@
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/lib.sh"
 GITZILLA_HOME="${GITZILLA_HOME:-$(cd "$here/.." && pwd)}"
+# The config's GITZILLA_HOME goes stale when the install folder is moved or replaced by a package: this script is
+# running, so the folder it sits in is a working install. Use it when the recorded one has no restore or scanner.
+if [ ! -f "$GITZILLA_HOME/bin/restore" ] || [ ! -f "$GITZILLA_HOME/scanner/scan.sh" ]; then
+  GITZILLA_HOME="$(cd "$here/.." && pwd)"
+fi
 RESTORE="${GITZILLA_RESTORE_CMD:-$GITZILLA_HOME/bin/restore}"
 SCAN="${GITZILLA_SCAN_CMD:-$GITZILLA_HOME/scanner/scan.sh}" # bundled scanner (GITZILLA_HOME from the config)
 # personal: gpg.ssh.allowedSignersFile, else ~/.config/git/allowed_signers; org profile: its own allowed_signers only

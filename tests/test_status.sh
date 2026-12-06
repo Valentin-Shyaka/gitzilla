@@ -105,6 +105,7 @@ has "gitzilla is working, with 1 thing to look at." "unfinished install: summary
 setup; printf 'GITZILLA_HOME=%q\n' "$T/gone" >> "$GITZILLA_CONFIG_DIR/config"; run
 assert_eq 1 "$(rc)" "install folder gone: exit 1"
 has "✗ the install folder is gone: $T/gone" "install folder gone: says so"
+has "$WD_ROOT/install.sh --relink" "install folder gone: the relink command"
 
 # --- 4. Worker
 setup; echo 500 > "$T/health.code"; run
@@ -248,6 +249,27 @@ bash "$GZ" rotate interval >"$T/out" 2>&1 </dev/null; assert_eq 0 "$?" "gitzilla
 has "gh token : asked every 5 days" "gitzilla rotate interval: gh default"
 has "SSH key  : asked every 90 days" "gitzilla rotate interval: ssh default"
 bash "$GZ" rotate bogus >"$T/out" 2>&1 </dev/null; assert_eq 2 "$?" "gitzilla rotate bogus: the exit status of bin/rotate"
+
+# version, relink, and gitzilla-style commands when gitzilla is on PATH
+bash "$GZ" version >"$T/out" 2>&1 </dev/null; assert_eq 0 "$?" "gitzilla version: exit 0"
+assert_eq "gitzilla $(head -n1 "$WD_ROOT/VERSION")" "$(out)" "gitzilla version: prints VERSION"
+case "$(head -n1 "$WD_ROOT/VERSION")" in [0-9]*.[0-9]*.[0-9]*) _ok ;; *) _bad "VERSION is not x.y.z" ;; esac
+bash "$GZ" --version >"$T/out" 2>&1 </dev/null; has "gitzilla $(head -n1 "$WD_ROOT/VERSION")" "gitzilla --version"
+setup; jq -c --argjson n "$NOW" '.gh.last = ($n - 6*86400)' "$STATE/rotation.json" > "$T/rj" && cp "$T/rj" "$STATE/rotation.json"
+echo mirrors > "$STATE/install-step"
+bash "$GZ" status >"$T/out" 2>&1 </dev/null
+has "$WD_ROOT/bin/rotate gh" "started by path: commands are paths"
+mkdir -p "$T/pathbin"; ln -s "$GZ" "$T/pathbin/gitzilla"
+PATH="$T/pathbin:$PATH" gitzilla status >"$T/out" 2>&1 </dev/null
+has "gitzilla rotate gh" "gitzilla on PATH: the rotate command is a gitzilla command"
+has "gitzilla install" "gitzilla on PATH: the install command is a gitzilla command"
+hasnt "$WD_ROOT/bin/rotate" "gitzilla on PATH: no script paths"
+PATH="$T/pathbin:$PATH" gitzilla rotate interval >"$T/out" 2>&1 </dev/null
+has "(change: gitzilla rotate interval gh <1-30>)" "gitzilla on PATH: the interval hint"
+setup; printf 'GITZILLA_HOME=%q\n' "$T/elsewhere" >> "$GITZILLA_CONFIG_DIR/config"; mkdir -p "$T/elsewhere/bin"; run
+has "! this copy ($WD_ROOT) is not the installed one ($T/elsewhere)" "another copy installed: warns"
+has "$WD_ROOT/install.sh --relink" "another copy installed: the relink command"
+bash "$GZ" relink --from-step hook >"$T/out" 2>&1 </dev/null; assert_eq 2 "$?" "gitzilla relink: hands over to install.sh --relink"
 
 # --- 14. wd_rotate_days
 days() { ( . "$WD_ROOT/bin/lib.sh"; ROTATE_GH_DAYS="$1"; ROTATE_SSH_DAYS="$1"; echo "$(wd_rotate_days gh) $(wd_rotate_days ssh)" ); }

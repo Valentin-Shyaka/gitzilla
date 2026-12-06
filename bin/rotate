@@ -267,7 +267,7 @@ cmd_gh() {
   set +x   # never trace: tokens live in variables here
   local step next fresh=0 tok="" old="" who code exp n
   [ -n "${OWNER:-}" ] || die "no OWNER in config"
-  RETRY="$SELF gh"
+  RETRY="$(wd_cli 'rotate gh' "$SELF gh")"
   take_flow_lock
   step="$(rj_get gh step)"
   case "$step" in ""|null|done) fresh=1 ;; esac
@@ -426,7 +426,7 @@ on_signal() {
 cmd_ssh() {
   local step next name pub newblob oldblob prev i attempts found fp nfp out rc cur n pubs warned=0 h3=0
   [ -n "${OWNER:-}" ] || die "no OWNER in config"
-  RETRY="$SELF ssh"
+  RETRY="$(wd_cli 'rotate ssh' "$SELF ssh")"
   take_flow_lock
   trap on_signal INT TERM HUP
   prev="$SSHDIR/github-auth.prev.pub"
@@ -630,8 +630,8 @@ cmd_interval() {
   local which="${1:-}" days="${2:-}" var max cfg="$GITZILLA_CONFIG_DIR/config"
   if [ -z "$which" ]; then
     ui_title "Rotation intervals"
-    ui_text "gh token : asked every $GH_DAYS days   (change: $SELF interval gh <1-30>)"
-    ui_text "SSH key  : asked every $SSH_DAYS days  (change: $SELF interval ssh <1-365>)"
+    ui_text "gh token : asked every $GH_DAYS days   (change: $(wd_cli 'rotate interval' "$SELF interval") gh <1-30>)"
+    ui_text "SSH key  : asked every $SSH_DAYS days  (change: $(wd_cli 'rotate interval' "$SELF interval") ssh <1-365>)"
     return 0
   fi
   case "$which" in

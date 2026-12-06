@@ -30,11 +30,13 @@ trap 'ui_spin_stop; [ -z "$TMP" ] || rm -rf "$TMP"' EXIT
 now() { echo "${GITZILLA_NOW:-$(date +%s)}"; }
 # the installer command for this profile, as the person would type it
 installer() {
-  local pre="$ROOT/install.sh"
+  local pre
+  pre="$(wd_cli install "$ROOT/install.sh")"
   if [ "${MODE:-}" = org ] && [ -n "${ORG:-}" ]; then pre="$pre --org $ORG"
   elif [ -n "$GITZILLA_PROFILE" ]; then pre="GITZILLA_PROFILE=$GITZILLA_PROFILE $pre"; fi
   if [ -n "${1:-}" ]; then printf '%s --from-step %s' "$pre" "$1"; else printf '%s' "$pre"; fi
 }
+relink() { printf '%s%s' "${GITZILLA_PROFILE:+GITZILLA_PROFILE=$GITZILLA_PROFILE }" "$(wd_cli relink "$ROOT/install.sh --relink")"; }
 ok() { ui_ok "$*"; }
 # warn|bad <what is wrong> [why / what to do] [command]
 warn() { WARN=$((WARN + 1)); ui_warn "$1"; fix "${2:-}" "${3:-}"; }
@@ -56,9 +58,9 @@ check_install() {
   else warn "the install is not finished (last completed step: ${step:-none})" "Continue it with:" "$(installer)"; fi
   if [ -n "${GITZILLA_HOME:-}" ] && [ ! -d "$GITZILLA_HOME/bin" ]; then
     bad "the install folder is gone: $GITZILLA_HOME" \
-        "The hook and the background jobs point at it. From the folder that holds gitzilla now, run:" "./install.sh --from-step hook"
+        "The hook and the background jobs point at it. Point them at this copy with:" "$(relink)"
   elif [ -n "${GITZILLA_HOME:-}" ] && [ "$(cd "$GITZILLA_HOME" 2>/dev/null && pwd -P)" != "$(cd "$ROOT" && pwd -P)" ]; then
-    warn "this copy ($ROOT) is not the installed one ($GITZILLA_HOME)" "The hook and the background jobs run the installed copy."
+    warn "this copy ($ROOT) is not the installed one ($GITZILLA_HOME)" "The hook and the background jobs run the installed copy. To switch them to this one:" "$(relink)"
   fi
 }
 
@@ -112,7 +114,7 @@ check_hook() {
   if [ ! -x "$hook" ]; then
     bad "the push hook is not executable: $hook" "git skips a hook it cannot run. Fix it with:" "chmod +x $hook"
   elif [ -n "${GITZILLA_HOME:-}" ] && [ "${line#*"$GITZILLA_HOME/bin/note"}" = "$line" ]; then
-    bad "the push hook points at another folder than the install ($GITZILLA_HOME)" "Point it at this install with:" "$(installer hook)"
+    bad "the push hook points at another folder than the install ($GITZILLA_HOME)" "Point it at this install with:" "$(relink)"
   else
     ok "push hook installed: $hook"
   fi
@@ -165,8 +167,9 @@ check_repos() {
 
 # gh token: one request tells whether gh can reach GitHub and, from the response header, when the token expires
 check_gh() {
-  local out line d t z exp left fixcmd="$here/rotate gh"
-  [ -z "$GITZILLA_PROFILE" ] || fixcmd="GITZILLA_PROFILE=$GITZILLA_PROFILE GITZILLA_INSTALL_STOP_AFTER=prereqs $ROOT/install.sh --from-step prereqs"
+  local out line d t z exp left fixcmd
+  fixcmd="$(wd_cli 'rotate gh' "$here/rotate gh")"
+  [ -z "$GITZILLA_PROFILE" ] || fixcmd="GITZILLA_PROFILE=$GITZILLA_PROFILE GITZILLA_INSTALL_STOP_AFTER=prereqs $(wd_cli install "$ROOT/install.sh") --from-step prereqs"
   ui_spin_start "asking GitHub about the gh token"
   if ! out="$(wd_timeout "${GITZILLA_GH_TIMEOUT:-15}" "$GH" api -i user 2>/dev/null)"; then
     bad "gh cannot reach GitHub with its token" "The token expired or was revoked, or there is no network. For a new token:" "$fixcmd"
@@ -198,16 +201,16 @@ check_rotation() {
     days="$(wd_rotate_days "$which")"
     case "$step" in
       ''|null|done) ;;
-      *) warn "$name: started but not finished (last completed step: $step)" "Finish it with:" "$here/rotate $which"; continue ;;
+      *) warn "$name: started but not finished (last completed step: $step)" "Finish it with:" "$(wd_cli "rotate $which" "$here/rotate $which")"; continue ;;
     esac
     if [ "$last" -eq 0 ]; then
-      warn "$name: not done on this Mac yet" "Do the first one with:" "$here/rotate $which"; continue
+      warn "$name: not done on this Mac yet" "Do the first one with:" "$(wd_cli "rotate $which" "$here/rotate $which")"; continue
     fi
     age=$(((n - last) / 86400)); due=$((last + days * 86400))
     since="last one $(ago "$age")"
     [ "$(jq -r --arg k "$which" '.[$k].start // empty' "$rj" 2>/dev/null)" != install ] || since="counted from the install, $(ago "$age")"
     if [ "$n" -ge "$due" ]; then
-      warn "$name: due ($since; gitzilla asks every $(plural "$days" day))" "Do it with:" "$here/rotate $which"
+      warn "$name: due ($since; gitzilla asks every $(plural "$days" day))" "Do it with:" "$(wd_cli "rotate $which" "$here/rotate $which")"
     else
       left=$(((due - n + 86399) / 86400))
       ok "$name: $since, next in $(plural "$left" day)"
@@ -220,7 +223,7 @@ check_orgs() {
   IFS=$' \t\n' read -r -d '' -a pairs <<< "${ORG_WORKERS:-}" || true
   for pair in ${pairs[@]+"${pairs[@]}"}; do
     org="${pair%%=*}"; url="${pair#*=}"
-    wd_valid_worker_url "$url" || { warn "joined org $org: its Worker URL in the config is not valid" "Join it again with:" "$ROOT/install.sh --join-org <url>"; continue; }
+    wd_valid_worker_url "$url" || { warn "joined org $org: its Worker URL in the config is not valid" "Join it again with:" "$(wd_cli install "$ROOT/install.sh") --join-org <url>"; continue; }
     ui_spin_start "asking the $org Worker"
     code="$("$CURL" --max-time 10 -sS -o /dev/null -w '%{http_code}' "$url/health" 2>/dev/null </dev/null)"
     if [ "$code" = 200 ]; then ok "joined org $org: its Worker is reachable"

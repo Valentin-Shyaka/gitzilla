@@ -1014,7 +1014,8 @@ cp -R "$WD_ROOT/bin" "$WD_ROOT/hooks" "$WD_ROOT/scanner" "$WD_ROOT/install.sh" "
 rm -f "$WC/scanner/node-path"
 ( unset GITZILLA_NODE_PATH_FILE; printf 'y\n' | GITZILLA_INSTALL_STOP_AFTER=hook bash "$WC/install.sh" --from-step hook ) >"$T/out" 2>&1; echo $? > "$T/rc"
 assert_eq 0 "$(rc)" "I1 hook: install from a copy ok"
-assert_eq "$(node -p process.execPath)" "$(cat "$WC/scanner/node-path" 2>/dev/null)" "I1 hook: absolute node recorded in scanner/node-path"
+assert_eq "$(node -p process.execPath)" "$(cat "$GITZILLA_CONFIG_DIR/node-path" 2>/dev/null)" "I1 hook: absolute node recorded in the config folder's node-path"
+assert_eq no "$([ -e "$WC/scanner/node-path" ] && echo yes || echo no)" "I1 hook: nothing written into the install folder"
 assert_eq "$(command -v jq)" "$(cat "$GITZILLA_CONFIG_DIR/jq-path" 2>/dev/null)" "I1 hook: absolute jq recorded in jq-path"
 assert_eq "$HD" "$(cat "$STATE/install-set-hookspath" 2>/dev/null)" "M7 hook: install-set-hookspath records the dir the installer set"
 HOOKF="$HD/pre-push"
@@ -1800,5 +1801,70 @@ st_setup silent silent warning; rm -f "$T/notify-test.log"
 run --from-step self-test
 assert_eq 0 "$(nmatch run "$T/notify-test.log")" "row 3: no terminal, no test alert"
 unset GITZILLA_NOTIFY_TEST_CMD
+
+# --- 19. packaging: nothing written into the install folder, gitzilla-style commands, --relink
+# the Worker is built in a copy when gitzilla runs from a package
+reset; mkkey notekey ecdsa; cp "$T/keys/notekey.pub" "$GITZILLA_CONFIG_DIR/push-note.pub"
+GITZILLA_WORKER_BUILD=copy GITZILLA_INSTALL_STOP_AFTER=worker runin '\n\n' --from-step worker
+assert_eq 0 "$(rc)" "worker copy build: ok ($(out | tail -2))"
+assert_contains "$(cat "$T/npm.log")" "npm ci (cwd $STATE/worker-build)" "worker copy build: npm ci runs in the copy"
+case "$(cat "$T/npm.log" "$T/npx.log")" in *"(cwd $WD_ROOT/worker)"*) _bad "worker copy build: something ran in the install folder" ;; *) _ok ;; esac
+for f in package.json package-lock.json wrangler.toml src/index.js; do
+  assert_eq "$(cksum < "$WD_ROOT/worker/$f")" "$(cksum < "$STATE/worker-build/$f" 2>/dev/null)" "worker copy build: $f copied"
+done
+echo stale > "$STATE/worker-build/src/gone.js"; mkdir -p "$STATE/worker-build/node_modules"; echo keep > "$STATE/worker-build/node_modules/marker"
+GITZILLA_WORKER_BUILD=copy GITZILLA_INSTALL_STOP_AFTER=worker runin '\n' --from-step worker
+assert_eq no "$([ -e "$STATE/worker-build/src/gone.js" ] && echo yes || echo no)" "worker copy build: a source file removed upstream is removed from the copy"
+assert_eq keep "$(cat "$STATE/worker-build/node_modules/marker" 2>/dev/null)" "worker copy build: node_modules kept between runs"
+assert_eq "$WD_ROOT" "$( . "$GITZILLA_CONFIG_DIR/config"; printf '%s' "$GITZILLA_HOME")" "worker copy build: the config still names the install folder"
+# started as "gitzilla": every printed command is a gitzilla command
+reset
+GITZILLA_CLI=gitzilla run --from-step repos
+assert_eq 1 "$(rc)" "gitzilla cli: a failing step still fails"
+assert_contains "$(out)" "gitzilla install --from-step worker" "gitzilla cli: the resume command is a gitzilla command"
+case "$(out)" in *"./install.sh"*) _bad "gitzilla cli: no ./install.sh in the output" ;; *) _ok ;; esac
+GITZILLA_CLI=other run --from-step repos
+assert_contains "$(out)" "./install.sh --from-step worker" "gitzilla cli: any other value is ignored"
+# --relink: hook, jobs and config follow the folder; no other step, progress untouched
+reset; write_config; printf 'GITZILLA_HOME=%q\nROTATE_SSH_DAYS=30\n' "/old/place/gitzilla" >> "$GITZILLA_CONFIG_DIR/config"
+echo self-test > "$STATE/install-step"
+mkdir -p "$HD"; git config --global core.hooksPath "$HD"
+printf '#!/bin/sh\ninput="$(cat)"\n# gitzilla: push note (fail-open)\nprintf '"'"'%%s\\n'"'"' "$input" | "/old/place/gitzilla/bin/note" "$@" || true\nexit 0\n' > "$HD/pre-push"; chmod +x "$HD/pre-push"
+rm -f "$T/gh.log" "$T/npm.log" "$T/npx.log" "$T/rotate.log"
+run --relink
+assert_eq 0 "$(rc)" "relink: exit 0 ($(out | tail -3))"
+assert_eq "$WD_ROOT" "$( . "$GITZILLA_CONFIG_DIR/config"; printf '%s' "$GITZILLA_HOME")" "relink: the config names this folder"
+assert_eq 1 "$(grep -c '^GITZILLA_HOME=' "$GITZILLA_CONFIG_DIR/config" | tr -d ' ')" "relink: one GITZILLA_HOME line"
+assert_eq "Alice 30" "$( . "$GITZILLA_CONFIG_DIR/config"; printf '%s %s' "$OWNER" "$ROTATE_SSH_DAYS")" "relink: the rest of the config is kept"
+assert_eq 600 "$(stat -f %Lp "$GITZILLA_CONFIG_DIR/config" 2>/dev/null || stat -c %a "$GITZILLA_CONFIG_DIR/config")" "relink: config mode 600"
+assert_contains "$(cat "$HD/pre-push")" "\"$WD_ROOT/bin/note\"" "relink: the hook points at this folder"
+case "$(cat "$HD/pre-push")" in */old/place/*) _bad "relink: the hook still names the old folder" ;; *) _ok ;; esac
+assert_contains "$(cat "$HOME/Library/LaunchAgents/io.github.gitzilla.agent.plist")" "$WD_ROOT/bin/agent" "relink: the agent job points at this folder"
+assert_eq self-test "$(step_file)" "relink: install progress untouched"
+assert_contains "$(out)" "config updated: gitzilla now runs from $WD_ROOT" "relink: says the config changed"
+assert_contains "$(out)" "(it named /old/place/gitzilla before)" "relink: names the old folder"
+assert_contains "$(out)" "The push hook, the background jobs and the config now use $WD_ROOT." "relink: closing line"
+assert_eq "no no no no" "$(for f in gh npm npx rotate; do [ -e "$T/$f.log" ] && printf 'yes ' || printf 'no '; done | sed 's/ $//')" "relink: no other step ran (no gh, npm, wrangler or rotate call)"
+case "$(out)" in *"] hook ·"*|*"] launchd ·"*|*"install finished"*) _bad "relink: no step headers or install summary" ;; *) _ok ;; esac
+run --relink
+assert_eq 0 "$(rc)" "relink twice: exit 0"
+case "$(out)" in *"config updated"*) _bad "relink twice: nothing to update" ;; *) _ok ;; esac
+# a failure in --relink names --relink as the way back
+: > "$T/lc.tcc"; run --relink
+assert_eq 1 "$(rc)" "relink, jobs blocked by macOS: exit 1"
+assert_contains "$(out)" "./install.sh --relink" "relink failure: the command to run again"
+rm -f "$T/lc.tcc"
+GITZILLA_CLI=gitzilla run --relink
+assert_contains "$(out)" "Check with: gitzilla status" "relink as gitzilla: the status hint"
+run --relink --from-step hook; assert_eq 2 "$(rc)" "relink with --from-step: usage error"
+reset; write_config; run --relink
+assert_eq 1 "$(rc)" "relink before any install: refused"
+assert_contains "$(out)" "gitzilla is not installed for this profile yet" "relink before any install: says so"
+reset; run --relink
+assert_eq 1 "$(rc)" "relink without a config: refused"
+# the hook step alone also brings the config along (a moved clone rerun with --from-step hook)
+reset; write_config; printf 'GITZILLA_HOME=%q\n' "/old/place/gitzilla" >> "$GITZILLA_CONFIG_DIR/config"
+GITZILLA_INSTALL_STOP_AFTER=hook runin 'y\n' --from-step hook
+assert_eq "$WD_ROOT" "$( . "$GITZILLA_CONFIG_DIR/config"; printf '%s' "$GITZILLA_HOME")" "hook step: the config follows the folder"
 
 finish

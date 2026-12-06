@@ -9,7 +9,7 @@
 # personal config dir or state dir (WD_RESERVED_NAMES), since its directory would then be that file or directory.
 # Entries with a dot (repos.txt, rotation.json, ...) cannot collide: a profile name has no dot. Keep this list
 # complete when a new file is added under $GITZILLA_CONFIG_DIR or $STATE.
-WD_RESERVED_NAMES="config jq-path log mirrors incidents install-step install-set-hookspath install-secrets-rotated
+WD_RESERVED_NAMES="config jq-path node-path worker-build log mirrors incidents install-step install-set-hookspath install-secrets-rotated
 queue-cursor queue-fail-since queue-notified health-notified health-fail-since reconcile-all-at allowed_signers gh
 gh-token-checked-at gh-token-notified"
 GITZILLA_PROFILE="${GITZILLA_PROFILE:-}"
@@ -186,6 +186,11 @@ wd_sign() {
   rm -rf "$dir"
   return "$rc"
 }
+
+# wd_cli <subcommand and args> <fallback>: the command a person types for one of gitzilla's tools. "gitzilla <...>"
+# when gitzilla was started through its front door on PATH (GITZILLA_CLI=gitzilla: the Homebrew wrapper and bin/gitzilla
+# set it), else <fallback>: the script's own path, as someone running from a clone types it.
+wd_cli() { if [ "${GITZILLA_CLI:-}" = gitzilla ]; then printf 'gitzilla %s' "$1"; else printf '%s' "$2"; fi; }
 
 # wd_rotate_days gh|ssh -> days between guided rotations (bin/rotate, bin/status). From the config: ROTATE_GH_DAYS
 # (default 5, 1 to 30: the token is short-lived on purpose) and ROTATE_SSH_DAYS (default 90, 1 to 365: the key cannot

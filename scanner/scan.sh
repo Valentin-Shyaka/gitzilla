@@ -9,12 +9,19 @@
 #
 # Uses the vendored copy of polin-guard 0.3.2 in scanner/polin-guard/ (MIT), so a poisoned pull of the polin-guard
 # repo can't disarm the scan. Adds checks polin-guard 0.3.2 lacks: VS Code auto-run tasks, fake-font droppers.
-# Node: an optional file scanner/node-path may name the node binary to use; otherwise node from PATH.
+# Node: an optional file may name the node binary to use (install.sh's hook step writes it, for hooks run by GUI git
+# clients with a minimal PATH): ~/.config/gitzilla/node-path, which is outside the install folder so an upgrade keeps
+# it, or scanner/node-path, where older installs wrote it. Otherwise node from PATH.
 
 set -u
 G="$(cd "$(dirname "$0")" && pwd)"
 NODE=""
-[ -f "$G/node-path" ] && NODE="$(head -n1 "$G/node-path" 2>/dev/null)"
+for f in "${GITZILLA_NODE_PATH_FILE:-}" "${GITZILLA_CONFIG_DIR:+$GITZILLA_CONFIG_DIR/node-path}" "${HOME:-}/.config/gitzilla/node-path" "$G/node-path"; do
+  [ -n "$f" ] && [ -f "$f" ] || continue
+  NODE="$(head -n1 "$f" 2>/dev/null)"
+  [ -n "$NODE" ] && [ -x "$NODE" ] && break
+  NODE=""
+done
 [ -n "$NODE" ] && [ -x "$NODE" ] || NODE="$(command -v node 2>/dev/null)"
 [ -n "$NODE" ] && [ -x "$NODE" ] || { echo "gitzilla scanner: node not found — cannot scan" >&2; exit 2; }
 

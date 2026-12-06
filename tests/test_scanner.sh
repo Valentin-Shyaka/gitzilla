@@ -45,6 +45,18 @@ assert_eq 0 "$(scanc range HEAD~1 HEAD)" "R2 scanner: polin-guard clean -> exit 
 echo "$NODE_BIN" > "$SC/node-path"
 assert_eq 1 "$(scanc range "" HEAD)" "R2 scanner: real node from node-path, real finding -> exit 1"
 assert_eq 0 "$(scanc range HEAD~1 HEAD)" "R2 scanner: real node from node-path, clean range -> exit 0"
+# node-path lives in the config folder (an upgrade replaces the install folder); scanner/node-path is the old place
+rm -f "$SC/node-path"; mkdir -p "$HOME/.config/gitzilla"
+printf '#!/bin/sh\nexit 0\n' > "$T/node-clean"; printf '#!/bin/sh\nexit 1\n' > "$T/node-finds"; chmod 755 "$T/node-clean" "$T/node-finds"
+echo "$T/node-clean" > "$HOME/.config/gitzilla/node-path"
+assert_eq 0 "$(scanc range HEAD~1 HEAD)" "node-path: read from ~/.config/gitzilla"
+echo "$T/node-finds" > "$SC/node-path"
+assert_eq 0 "$(scanc range HEAD~1 HEAD)" "node-path: the config folder wins over scanner/node-path"
+echo "$T/no-such-node" > "$HOME/.config/gitzilla/node-path"
+assert_eq 1 "$(scanc range HEAD~1 HEAD)" "node-path: an entry that is not runnable is skipped for the next one"
+mkdir -p "$T/pcfg"; echo "$T/node-clean" > "$T/pcfg/node-path"
+assert_eq 0 "$( ( cd "$R" && GITZILLA_CONFIG_DIR="$T/pcfg" bash "$SC/scan.sh" range HEAD~1 HEAD ) >/dev/null 2>&1; echo $?)" "node-path: GITZILLA_CONFIG_DIR is looked at first"
+rm -f "$HOME/.config/gitzilla/node-path" "$SC/node-path"
 assert_eq 0 "$(grep -c 'dist/bin/cli.js' "$SCAN")" "scan.sh uses the vendored scanner/polin-guard"
 [ -f "$WD_ROOT/scanner/polin-guard/bin/cli.js" ] && _ok || _bad "vendored polin-guard cli present"
 finish
