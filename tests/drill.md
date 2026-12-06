@@ -7,6 +7,9 @@ fill in the Result column (pass/fail, time, notes). A failed row needs a fix tas
 The payload sample is `tests/fixtures/stager.js.b64`. Outside the automated tests (which decode it into temp repos), base64-decode it inside the drill clone only (for example as
 `vite.config.js`), and never anywhere else.
 
+Rows 1 and 2 are what the installer's `self-test` step already did on its own (it pushed both test commits and read
+the result from the Worker). Repeat them here by hand, from an ordinary clone, to time the alerts.
+
 | # | Action | Pass when | Result |
 |---|---|---|---|
 | 1 | Signed push from this Mac | No alert; the queue event is `silent` | |
