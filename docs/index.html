@@ -118,7 +118,7 @@ footer { margin-top: 72px; padding-top: 16px; border-top: 1px solid var(--line);
     <p class="tagline">Know within a minute when a push to your GitHub repos <b>didn't come from your Mac</b>.</p>
     <p class="sub">Every push you make carries a note signed by a Secure Enclave key. A push that arrives at GitHub without one sets off an alert on your phone, and one confirmation rewinds the branches from local mirrors.</p>
     <div class="cmd">
-      <pre id="install-cmd">git clone https://github.com/Valentin-Shyaka/gitzilla &amp;&amp; cd gitzilla &amp;&amp; ./install.sh</pre>
+      <pre id="install-cmd">brew install valentin-shyaka/gitzilla/gitzilla &amp;&amp; gitzilla install</pre>
       <button class="copy" id="copy-btn" type="button">copy</button>
     </div>
   </div>
@@ -128,7 +128,7 @@ footer { margin-top: 72px; padding-top: 16px; border-top: 1px solid var(--line);
 <pre><span class="line p">git push origin main</span><span class="line dim">  scan     12 files clean</span><span class="line dim">  note     signed by push-note (Secure Enclave) → worker</span><span class="line">  To github.com:alice/api-server.git   4e1c9a2..91aa0c4  main -> main</span><span class="line ok">  ✓ gitzilla: note matched, silent</span>
 <span class="line dim"># 03:12, laptop asleep. A stolen token force-pushes.</span>
 <span class="line crit">  ✗ RED   alice/api-server  refs/heads/main  91aa0c4 → b07d3f1</span><span class="line crit">          forced · unsigned · no push note · payload: polinrider</span><span class="line dim">          → ntfy + slack · If this wasn't you: revoke tokens at</span><span class="line dim">            https://github.com/settings/applications</span>
-<span class="line p">gitzilla/bin/restore</span><span class="line">  main     b07d3f1 → 91aa0c4   restored from mirror (signed)</span></pre>
+<span class="line p">gitzilla restore</span><span class="line">  main     b07d3f1 → 91aa0c4   restored from mirror (signed)</span></pre>
   </div>
 
   <section id="why">
@@ -151,7 +151,7 @@ footer { margin-top: 72px; padding-top: 16px; border-top: 1px solid var(--line);
       <div class="row"><span>agent</span><p><span class="dim">every 5 min.</span> Keeps bare mirrors of every repo and deep-checks suspicious pushes.</p></div>
       <div class="row"><span>restore</span><p><span class="dim">on red.</span> Rewinds affected branches to the last signed commit, after you confirm.</p></div>
       <div class="row"><span>reconcile</span><p><span class="dim">hourly.</span> Catches missed webhooks and new SSH or signing keys on your account.</p></div>
-      <div class="row"><span>rotate</span><p><span class="dim">daily check.</span> Walks you through a new gh token and SSH key every 5 days.</p></div>
+      <div class="row"><span>rotate</span><p><span class="dim">daily check.</span> Walks you through a new gh token every 5 days and a new SSH key every 90.</p></div>
     </div>
   </section>
 
@@ -159,7 +159,7 @@ footer { margin-top: 72px; padding-top: 16px; border-top: 1px solid var(--line);
     <h2>Alerts</h2>
     <div class="rows">
       <div class="row"><span class="ok">silent</span><p>The push has a valid note from your Mac. That's every normal push.</p></div>
-      <div class="row"><span class="warn">orange</span><p>One push without a note. Often you, with <b>--no-verify</b> or another machine.</p></div>
+      <div class="row"><span class="warn">orange</span><p>One push without a note. Often you: <b>--no-verify</b>, another machine, or a merge on github.com.</p></div>
       <div class="row"><span class="crit">red</span><p>Force-push without a note, a burst across repos, unsigned commits, a known payload, a new key on your account, or the app being removed.</p></div>
     </div>
     <p class="dim" style="margin-top:14px">Alerts carry repo, ref, SHAs and flags. Never commit content. <a href="alerts.html">Channels, phone calls and teams →</a></p>
@@ -181,19 +181,27 @@ footer { margin-top: 72px; padding-top: 16px; border-top: 1px solid var(--line);
   <section id="install">
     <h2>Install</h2>
     <div class="body" style="margin-bottom:14px">
-      <p class="dim">Requires macOS, <a href="https://github.com/maxgoedjen/secretive">Secretive</a>, gh, node, jq, a free Cloudflare account and the <a href="https://ntfy.sh">ntfy</a> app. Slack is optional. Everything runs on your own accounts.</p>
+      <p class="dim">Requires macOS, <a href="https://brew.sh">Homebrew</a>, <a href="https://github.com/maxgoedjen/secretive">Secretive</a>, a free Cloudflare account and the <a href="https://ntfy.sh">ntfy</a> app. Homebrew brings gh, node and jq. Slack is optional. Everything runs on your own accounts.</p>
     </div>
-<pre class="block"><span class="c"># 1. tools</span>
-<span class="ok">$</span> brew install gh node jq && gh auth login
+<pre class="block"><span class="c"># 1. gitzilla (with gh, node and jq) and Secretive</span>
+<span class="ok">$</span> brew install valentin-shyaka/gitzilla/gitzilla
+<span class="ok">$</span> brew install --cask secretive
+<span class="ok">$</span> gh auth login
 
 <span class="c"># 2. GitHub SSH key + commit signing in Secretive (see README)</span>
 
 <span class="c"># 3. guided install: worker, github app, hook, mirrors, launchd</span>
-<span class="ok">$</span> git clone https://github.com/Valentin-Shyaka/gitzilla
-<span class="ok">$</span> cd gitzilla && ./install.sh
+<span class="ok">$</span> gitzilla install
 
 <span class="c"># resume or redo a step</span>
-<span class="ok">$</span> ./install.sh --from-step hook</pre>
+<span class="ok">$</span> gitzilla install --from-step hook
+
+<span class="c"># is everything working?</span>
+<span class="ok">$</span> gitzilla status
+
+<span class="c"># without Homebrew: clone it (not under Documents, Desktop or Downloads)</span>
+<span class="ok">$</span> git clone https://github.com/Valentin-Shyaka/gitzilla ~/gitzilla
+<span class="ok">$</span> cd ~/gitzilla && ./install.sh</pre>
   </section>
 
   <section id="limits">

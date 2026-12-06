@@ -183,8 +183,8 @@ Flags: no-note, forced
       <p>A stolen developer credential is a company problem. If one person's token pushes malware, every teammate who pulls, every CI job and every deploy is exposed. An org gitzilla watches <b>every repo the organization owns</b> and tells the whole team, with the name of the account that pushed.</p>
     </div>
     <div class="rows" style="margin-top:18px">
-      <div class="row"><span>one worker</span><p>An admin runs <b>./install.sh --org acme</b>. That deploys a separate Worker and a GitHub App installed on the organization, with its own ntfy topic, Slack channel and call numbers.</p></div>
-      <div class="row"><span>members join</span><p>Each developer runs <b>./install.sh --join-org &lt;url&gt;</b> from their own gitzilla and gives the admin the fingerprint it prints. The admin approves it. From then on, that developer's pushes to the org are silent.</p></div>
+      <div class="row"><span>one worker</span><p>An admin runs <b>gitzilla install --org acme</b>. That deploys a separate Worker and a GitHub App installed on the organization, with its own ntfy topic, Slack channel and call numbers.</p></div>
+      <div class="row"><span>members join</span><p>Each developer runs <b>gitzilla install --join-org &lt;url&gt;</b> from their own gitzilla and gives the admin the fingerprint it prints. The admin approves it. From then on, that developer's pushes to the org are silent.</p></div>
       <div class="row"><span>bound to you</span><p>A push note only counts for <b>the member who signed it</b>. Alice's note never silences a push made with Bob's account, so one stolen token can't hide behind a teammate.</p></div>
       <div class="row"><span>who pushed</span><p>Every org alert has a <b>Pusher:</b> line. A push from an account that hasn't joined is orange. A force-push without its pusher's note is red and rings the on-call phones, even from a bot or the web UI.</p></div>
       <div class="row"><span>clear next step</span><p>Every alert ends with the same instruction: revoke tokens at github.com/settings/applications. Anyone who sees it knows what to tell the account owner.</p></div>
@@ -198,13 +198,13 @@ Flags: no-note, forced
 <span class="c">#        (Slack → Apps → Incoming Webhooks → Add to channel), copy its URL</span>
 <span class="c"># calls: ntfy Pro, verify the numbers in ntfy, create an access token (tk_…)</span>
 
-<span class="ok">$</span> ./install.sh                         <span class="c"># the worker step asks for Slack, numbers and token (hidden)</span>
-<span class="ok">$</span> bin/notify-test                      <span class="c"># one test alert to every channel; rings at most once an hour</span>
+<span class="ok">$</span> gitzilla install                     <span class="c"># the worker step asks for Slack, numbers and token (hidden)</span>
+<span class="ok">$</span> gitzilla test-alert                  <span class="c"># one test alert to every channel; rings at most once an hour</span>
 
 <span class="c"># organizations</span>
-<span class="ok">$</span> ./install.sh --org acme              <span class="c"># admin: org Worker, app and profile org-acme</span>
-<span class="ok">$</span> ./install.sh --join-org &lt;url&gt;        <span class="c"># each member, the admin included</span>
-<span class="ok">$</span> GITZILLA_PROFILE=org-acme bin/org approve &lt;login&gt; &lt;fingerprint&gt;</pre>
+<span class="ok">$</span> gitzilla install --org acme          <span class="c"># admin: org Worker, app and profile org-acme</span>
+<span class="ok">$</span> gitzilla install --join-org &lt;url&gt;    <span class="c"># each member, the admin included</span>
+<span class="ok">$</span> GITZILLA_PROFILE=org-acme gitzilla org approve &lt;login&gt; &lt;fingerprint&gt;</pre>
     <ul class="dash" style="margin-top:18px">
       <li>The Slack URL, ntfy topic, phone numbers and call token are stored only as Worker secrets, sent on stdin. They never touch your disk or logs.</li>
       <li>Anyone who knows the ntfy topic can read the alerts. Share it only with people who should see them.</li>
